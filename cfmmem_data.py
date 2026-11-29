@@ -1,24 +1,25 @@
-"""cfmmem_data.py -- Phase 0 data layer for CFMMEM.
+"""cfmmem_data.py -- Phase 0 data layer for CFMMEM (patch 4/5).
 
-Gutenberg passages -> frozen all-MiniLM-L6-v2 embeddings (full / prefix / suffix) -> episodes.
-Untested sketch: run `check` after `prep` and read the numbers before trusting anything.
-
-  pip install datasets sentence-transformers torch
   python cfmmem_data.py prep  --books 300 --cache gut_minilm.pt
   python cfmmem_data.py check --cache gut_minilm.pt
+
+Additions vs the original (cache format unchanged, no re-prep):
+  `home` : home-book id, the bootstrap cluster. 8 eval batches x B=16 = 128 episodes draw from
+           only 30 books, so clustering on episode index understates the variance.
+  `Ztok` : (T,3,d) = [full z, prefix cue, suffix cue], writer info tokens for --m_tok 3.
+           Ruled out as the collapse driver; kept as an A/B. `Z` (T,d) is unchanged for
+           teacher_state / surprise / item_weights.
 """
 import argparse, json, random, re
 import torch
 import torch.nn.functional as F
 
-DATASET = "sedthh/gutenberg_english"                      # columns: TEXT, SOURCE, METADATA (json string)
+DATASET = "sedthh/gutenberg_english"
 ENCODER = "sentence-transformers/all-MiniLM-L6-v2"        # d = 384, 256 word-piece limit
 
-# ---------------------------------------------------------------- text -> passages
 _START = re.compile(r"\*\*\*\s*START OF (?:THE|THIS) PROJECT GUTENBERG.*?\n", re.I)
 _END = re.compile(r"\*\*\*\s*END OF (?:THE|THIS) PROJECT GUTENBERG", re.I)
 _SENT = re.compile(r"(?<=[.!?])\s+")
-
 
 def strip_boilerplate(text):
     m = _START.search(text)
@@ -28,7 +29,6 @@ def strip_boilerplate(text):
     if m:
         text = text[:m.start()]
     return text
-
 
 def passages(text, lo=70, hi=150, min_sents=4):
     """Pack consecutive sentences into passages of lo..hi words; yield lists of sentences."""
@@ -46,8 +46,6 @@ def passages(text, lo=70, hi=150, min_sents=4):
                 yield cur
             cur, n = [], 0
 
-
-# ---------------------------------------------------------------- prep: one-time embedding cache
 def prep(n_books, cache, window=200, seed=0, device=None):
     from datasets import load_dataset
     from sentence_transformers import SentenceTransformer
@@ -88,16 +86,13 @@ def prep(n_books, cache, window=200, seed=0, device=None):
                     pos=torch.tensor(pos), titles=titles, text=full), cache)
     print(f"{len(titles)} books, {len(full)} passages -> {cache}")
 
-
-# ---------------------------------------------------------------- episodes
 class Episodes:
     """Stream of T passages + P probes (one per delay segment).
 
     Half the stream (p_home) comes from one 'home' book, so same-book passages compete as
     near-neighbours; the rest come from other books. Absent probes use a home-book passage that
-    was never written (hard negative) with target z = q, as in spec §9.
-    Labels b (surprise) and rho (recency) are NOT produced here: they come from the model
-    (spec §11). `novel` is only a natural novelty handle: first occurrence of a book in the stream.
+    was never written (hard negative) with target z = q, as in spec S9.
+    Labels b (surprise) and rho (recency) come from the model (S11), not here.
     """
 
     def __init__(self, cache, T=20, n_probe=4, p_absent=0.2, p_home=0.5, sigma_cue=0.0, seed=0):
@@ -135,8 +130,10 @@ class Episodes:
                 other.append(i)
         stream = home_items + other
         r.shuffle(stream)
-        Zc = torch.stack([self.cue(i) for i in stream])    # (T, d): each item's own partial cue (write-time surprise)
-        Z = self.z[stream]                                 # (T, d): info tokens (core: 1 token each)
+        Zc = torch.stack([self.cue(i) for i in stream])    # (T, d): each item's own partial cue
+        Z = self.z[stream]                                 # (T, d): storage / teacher / surprise
+        Ztok = torch.stack([torch.stack([self.z[i], self.cues["pre"][i], self.cues["suf"][i]])
+                            for i in stream])              # (T, 3, d): writer tokens (--m_tok 3)
 
         seen, novel = set(), []
         for i in stream:
@@ -156,16 +153,15 @@ class Episodes:
                 m = (Z[t] @ qk - s.max()).item()           # cue margin vs other stored items
             q.append(qk); zt.append(zk); absent.append(t < 0)
             t_idx.append(t); delay.append(dl); margin.append(m)
-        return dict(Z=Z, Zc=Zc, novel=torch.tensor(novel), q=torch.stack(q), z=torch.stack(zt),
-                    absent=torch.tensor(absent), t_idx=torch.tensor(t_idx),
-                    delay=torch.tensor(delay), margin=torch.tensor(margin))
+        return dict(Z=Z, Zc=Zc, Ztok=Ztok, novel=torch.tensor(novel),
+                    q=torch.stack(q), z=torch.stack(zt), absent=torch.tensor(absent),
+                    t_idx=torch.tensor(t_idx), delay=torch.tensor(delay),
+                    margin=torch.tensor(margin), home=torch.tensor(home))
 
     def batch(self, B):
         eps = [self.one() for _ in range(B)]
         return {k: torch.stack([e[k] for e in eps]) for k in eps[0]}
 
-
-# ---------------------------------------------------------------- sanity check
 def check(cache, n=500):
     ep = Episodes(cache)
     b = ep.batch(n)
@@ -177,6 +173,8 @@ def check(cache, n=500):
     print("cue->target cos  p10/50/90:", r3(torch.quantile(cos_qz, qs)))
     print("cue margin       p10/50/90:", r3(torch.quantile(m, qs)), f" frac(m>0)={(m > 0).float().mean():.2f}")
     print(f"novel writes per episode: {b['novel'].float().sum(1).mean():.1f} of {ep.T}")
+    print(f"distinct home books in {n} episodes: {b['home'].unique().numel()}")
+    print(f"Ztok shape {tuple(b['Ztok'].shape)} (expect ({n}, {ep.T}, 3, {b['Z'].shape[-1]}))")
     rng, within, cross = random.Random(0), [], []
     for _ in range(2000):
         bk = rng.choice(ep.big)
@@ -185,7 +183,6 @@ def check(cache, n=500):
         within.append((ep.z[i] @ ep.z[j]).item())
         cross.append((ep.z[i] @ ep.z[o]).item())
     print(f"mean cos same-book {sum(within) / len(within):.3f}  vs cross-book {sum(cross) / len(cross):.3f}")
-
 
 if __name__ == "__main__":
     ap = argparse.ArgumentParser()
