@@ -1,5 +1,5 @@
 # added by nz
-gut_minilm.pt
+*.pt*
 
 # Python defaults
 # Byte-compiled / optimized / DLL files

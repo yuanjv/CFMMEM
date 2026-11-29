@@ -1,14 +1,17 @@
-"""cfmmem_data.py -- Phase 0 data layer for CFMMEM (patch 4/5).
+"""cfmmem_data.py -- Phase 0 data layer for CFMMEM (patch 4-10, unchanged).
 
   python cfmmem_data.py prep  --books 300 --cache gut_minilm.pt
   python cfmmem_data.py check --cache gut_minilm.pt
 
 Additions vs the original (cache format unchanged, no re-prep):
-  `home` : home-book id, the bootstrap cluster. 8 eval batches x B=16 = 128 episodes draw from
-           only 30 books, so clustering on episode index understates the variance.
+  `home` : home-book id, the bootstrap cluster. 8 eval batches x B=16 = 128 episodes draw
+           from only 30 books, so clustering on episode index understates the variance.
   `Ztok` : (T,3,d) = [full z, prefix cue, suffix cue], writer info tokens for --m_tok 3.
-           Ruled out as the collapse driver; kept as an A/B. `Z` (T,d) is unchanged for
-           teacher_state / surprise / item_weights.
+           NULL LEVER (F24): three ~0.8-correlated views of the SAME item, so routing among
+           them is still ~common-mode. It bought nothing in patch 4 (broken reader) AND
+           nothing in patch 8 (working reader). Real token-level Z (S26/F7) means different
+           WORDS and needs a re-prep. `Z` (T,d) is unchanged for teacher_state / surprise /
+           item_weights.
 """
 import argparse, json, random, re
 import torch
@@ -90,8 +93,8 @@ class Episodes:
     """Stream of T passages + P probes (one per delay segment).
 
     Half the stream (p_home) comes from one 'home' book, so same-book passages compete as
-    near-neighbours; the rest come from other books. Absent probes use a home-book passage that
-    was never written (hard negative) with target z = q, as in spec S9.
+    near-neighbours; the rest come from other books. Absent probes use a home-book passage
+    that was never written (hard negative) with target z = q, as in spec S9.
     Labels b (surprise) and rho (recency) come from the model (S11), not here.
     """
 
@@ -133,7 +136,7 @@ class Episodes:
         Zc = torch.stack([self.cue(i) for i in stream])    # (T, d): each item's own partial cue
         Z = self.z[stream]                                 # (T, d): storage / teacher / surprise
         Ztok = torch.stack([torch.stack([self.z[i], self.cues["pre"][i], self.cues["suf"][i]])
-                            for i in stream])              # (T, 3, d): writer tokens (--m_tok 3)
+                            for i in stream])              # (T, 3, d): NULL LEVER, see F24
 
         seen, novel = set(), []
         for i in stream:
