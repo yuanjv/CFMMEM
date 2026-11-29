@@ -1,9 +1,53 @@
-"""cfmmem.py -- CFMMEM v0.1 + patch 10.
+"""cfmmem.py -- CFMMEM v0.1 + patch 11.
 
   python cfmmem.py --cache gut_minilm.pt --steps 6000 --save ck.pt --save_all   # FIXED default
-  python cfmmem.py --cache gut_minilm.pt --steps 6000 --no_sa                   # + drop consensus driver
-  python cfmmem.py --cache gut_minilm.pt --steps 6000 --lam_cond 0 --lam_div 0.1  # patch 9
+  python cfmmem.py --cache gut_minilm.pt --steps 6000 --lam_cond 0.1            # stronger barrier
+  python cfmmem.py --cache gut_minilm.pt --steps 6000 --warm_steps 400 --cond_where endpoint
+                                                                              # patch 10
   python cfmmem.py --cache gut_minilm.pt --load ck.pt --steps 0                 # probe a checkpoint
+
+======================================================================
+F26 -- THE INSTRUMENTS WERE RIGHT; THE PLACEMENT AND TIMING WERE WRONG
+======================================================================
+Patch 10 applied the log-det barrier to the ENDPOINT only and unfroze the writer at step
+400. Both choices defeated it.
+
+(1) ENDPOINT-ONLY IS STRUCTURALLY TOO LATE. By the time the barrier sees collapse, the
+    writer's INPUTS are identical rows. Equivariance then forces identical velocity, so
+    d(velocity difference)/d(params) ~ 0. The barrier can push on W; the writer cannot act
+    differentially on that push. Fix: --cond_where write (default) applies the barrier
+    INSIDE the unroll, at every window write, while rows are still distinguishable.
+    Cost: L=6 Cholesky of 32x32 per batch element -- negligible. Only window writes carry
+    grad, but phi is shared, so the policy transfers (F9's argument).
+
+(2) THE WRITER UNFROZE INTO A STILL-BLIND READER. Headroom crosses 0.02 at:
+      cond run   @500 -0.0015  @1000 +0.0002  @1500 +0.0247  @2000 +0.0488  -> ~1400
+      no_sa run  @500 +0.0013  @1000 +0.0007  @1500 +0.0057  @2000 +0.0371  -> ~1730
+    warm_steps was 400. The writer trained for 1000-1330 steps against NO retrieval
+    signal, collapsed, and the reader arrived later to find an absorbing state.
+    Fix: --warm_steps default 1800. New monitor `rdy` (relative read-error reduction from
+    perfect slots vs W_init on the training batch) makes this checkable AT unfreeze.
+    I applied the earned-gate principle to the inner teacher (F22) and never to the writer.
+
+THE PROOF OF MECHANISM (patch 10, no_sa run, step 600):
+    step 550:  rank1 0.992  cbar 65.64  zdep 0.001  wsel 0.049
+    step 600:  rank1 0.580  cbar 19.07  zdep 0.398  wsel 0.137   <- BARRIER WORKED
+    step 650:  rank1 0.995  cbar 67.01  zdep 0.129  wsel 0.034   <- re-collapsed
+When rows spread, Z-dependence jumps 400x (0.001 -> 0.398) and write selectivity triples.
+The transposed head, the geodesic step, the price -- all of it functions. The single
+obstacle is that collapse wins in the first ~50 optimizer steps and is absorbing.
+Also: --no_sa alone did NOT prevent collapse (rank1 0.993 at 450), so wh at near-uniform
+is ALSO a consensus driver. Removing self-attention is not sufficient.
+
+BARRIER NUMERICS VERIFIED: cbar at init = -1.90 (random unit rows have Marchenko-Pastur
+spread lambda in [0.51,1.66], NOT exact orthogonality which would give -3.05). At
+rho=0.992: lambda_max+eps = 31.852 (ln 3.461), lambda_min+eps = 0.108 x31 (-68.99) -> 65.53.
+Logs read 65.5-66.9 throughout. At lam_cond 0.02 the penalty is 1.31 against a total loss
+~2.7: comparable, NOT dominant. Raise --lam_cond 0.1 if it still loses.
+
+RULE FOR THE SPEC: an anti-degeneracy term must act AT THE POINT WHERE THE DEGENERACY
+FORMS, and a downstream module must not be trained before its upstream signal exists.
+Every failure of the last four patches was a violation of one half of that rule.
 
 ======================================================================
 F25 -- RANK-1 IS ABSORBING, AND PERMUTATION EQUIVARIANCE GUARANTEES IT
@@ -11,46 +55,17 @@ F25 -- RANK-1 IS ABSORBING, AND PERMUTATION EQUIVARIANCE GUARANTEES IT
 Every component is row-equivariant: sa(h,h,h), WriteHead (softmax over rows), the row-wise
 mlp, and the geodesic step. IDENTICAL ROWS => identical outputs => identical velocity =>
 identical rotation => rank-1 preserved EXACTLY. The all-rows-equal configuration is an
-INVARIANT MANIFOLD of the flow. No equivariant map can escape it -- that is what
-equivariance means. And cos^2 (lam_div) has zero gradient exactly there (F18), so the
-diagonal is absorbing AND unpenalised.
-STRUCTURAL CLAIM for the spec: permutation equivariance over rows makes the diagonal
-invariant, so an anti-collapse BARRIER is not decoration -- it is a precondition for the
-architecture to be viable at all.
-
-EVIDENCE (patch 9, transposed write head, 6000 steps):
-  step 400 (warm, phi frozen)  wsel 0.184  rank1 0.050  row 0.000  sa 0.000  wh 0.000
-  step 450 (unfreeze)          wsel 0.047  rank1 0.992  row 0.992  sa 2.673  wh 2.841
-  step 1000                    wsel 0.031  rank1 1.000  row 1.000  sa 3.379  wh 3.498
-  step 6000                    wsel 0.031  rank1 1.000  row 1.000  sa 3.572  wh 3.622
-The transposed head DID work at init: wsel 0.166-0.184 = 5-6x uniform, selective placement
-over rows exists. It then lost selectivity because wsel = 1/K is FORCED once rows are
-identical: k(W_k) identical for all k -> softmax over identical logits -> exactly uniform.
-Loss of selectivity is a CONSEQUENCE of collapse, not a cause. sa reaching 2.673 within 50
-steps of unfreeze is the driver: near-uniform attention over near-orthogonal rows ~ the row
-mean, i.e. consensus. zdep 0.000 and disp 0.0000 for 5000 steps thereafter.
-
-FIX: cond_barrier = -log det(G + eps I), G = W W^T. Eigenvalues of G are 1+(K-1)rho (once)
-and 1-rho (x K-1), so the barrier DIVERGES as rows align:
+INVARIANT MANIFOLD of the flow. No equivariant map can escape it. And cos^2 (lam_div) has
+zero gradient exactly there (F18), so the diagonal is absorbing AND unpenalised.
+Hence cond_barrier = -log det(G + eps I), which DIVERGES as rows align:
     row rho    eps=1e-3    eps=0.1     cos^2 tangent grad
     0.00         -0.03      -3.05      0.0271 (at rho=0.5)
     0.90         67.7       46.5       0.0245
     0.99        136.4       65.0       0.0087
     1.00        210.7       67.9       0        <- cos^2 VANISHES, log-det DIVERGES
-Repulsive gradient scale 1/(lambda_min + eps): 0.91 -> 5.0 -> 9.1 -> 10.0 at eps=0.1.
-It GROWS as rows align; cos^2 shrinks to zero. PREVENTION, NOT PUNISHMENT.
-eps=0.1 (not 1e-3, which gives gradient 1000 at collapse and is over-stiff). At eps=0.1 the
-spectrum of G+eps I lies in [0.1, 32.1], condition 321 -- numerically benign in fp32, and
-Cholesky is guaranteed to succeed since G is PSD. lam_cond 0.02 gives -0.06 when healthy and
-+1.36 when collapsing, against a task loss ~0.65. Correctly scaled.
-MY ERROR: v0.2 S6 specified log-det because it diverges; I then shipped cos^2, which
-vanishes. Same failure class as F15 (hard ball -> dead radial gradient) and F22 (hard clamp
--> dead magnitude gradient). The lesson is now three-for-three.
-
-RISK (TO MEASURE): the barrier resists storing near-duplicate items in near-parallel rows.
-Rows are latent COORDINATES (S7), not memories, so a whitened representation is available.
-And the reader cannot reliably address two 0.9-correlated rows anyway, so the barrier is
-aligned with retrievability rather than opposed to it. Watch the margin strata in the audit.
+Repulsive gradient scale 1/(lambda_min+eps): 0.91 -> 5.0 -> 9.1 -> 10.0 at eps=0.1.
+eps=0.1 (not 1e-3, which gives gradient 1000 and is over-stiff). Spectrum of G+eps I lies
+in [0.1, 32.1], condition 321 -- fp32-safe, and Cholesky always succeeds since G is PSD.
 
 ======================================================================
 F24 -- THE WRITE-SIDE ATTENTION COULD NOT BE SELECTIVE (fixed in patch 9)
@@ -58,18 +73,17 @@ F24 -- THE WRITE-SIDE ATTENTION COULD NOT BE SELECTIVE (fixed in patch 9)
     legacy:  ca(h, Z, Z)  query from W (K rows), keys = Z (m=1) -> softmax over ONE key == 1
              output_k = V(Z_0) for EVERY k -> identical injection into all rows
     reader:  ca(qry, Wn, Wn)  keys = W (K=32) -> softmax over 32 -> SELECTIVE
-The reader addresses over K and works; the writer addressed over m=1 and could not place
-content. WriteHead transposes it: query from Z, keys from W, values from Z, softmax over K.
+WriteHead transposes it: query from Z, keys from W, values from Z, softmax over K ROWS.
 The item chooses its row. Cosine attention, learnable scale 10, output proj zero-init.
+Verified at init: wsel 0.166-0.184 = 5-6x uniform. wsel = 1/K is FORCED once rank1.
 m_tok 3 was a NULL LEVER: Ztok = [z, pre, suf] are ~0.8-correlated views of the SAME item.
 Real token-level Z (S26/F7) means different WORDS and needs a re-prep.
 
 ======================================================================
 READER: SOLVED AND ROBUST. STOP TOUCHING IT.
 ======================================================================
-It survived 5500 steps of a collapsed writer without degrading:
-  patch 9 final: headroom(s=0) +0.1116 [+0.1041,+0.1191], attn TARGET 0.895/0.964,
-                 attn PADDING 0.085/0.029.  patch 8: +0.1112 / +0.1278.  patch 1 ref +0.123.
+Survived 5500 steps of a collapsed writer without degrading. patch 10 final headroom(s=0)
++0.1075 / +0.1150; attn TARGET 0.889/0.935 at t=.50, 0.956/0.981 at t=.85. patch 1 ref +0.123.
 F19 mechanism: attn = 0.000, NOT 1/K, in the 'single' arm -> the reader locked onto the
     W_init PADDING, constant across episodes: a CONSTANT-INPUT SHORTCUT.
         oracle_state('single') = [z x 1] + [W_init x 31]   <- 31/32 constant
@@ -82,9 +96,9 @@ F21 --p_teach_min 0.25: annealing to exactly 0 at step 1900 decayed the reader.
 OTHER CARRIED-FORWARD FINDINGS
 ======================================================================
 F22  A hard clamp has a DEAD MAGNITUDE GRADIENT: theta = min(n,tmax) -> dtheta/dn = 0 above
-     the bound. --lam_v prices the MEAN angle per radian, meaningfully and without a dead
-     direction. Selective writing (0.5 rad into 1 of 32 rows -> mean 0.016) costs 0.0008 at
-     lam_v 0.05; uniform shouting (mean 7) costs 0.35. Keep it.
+     the bound. --lam_v prices the MEAN angle per radian. Selective writing (0.5 rad into
+     1 of 32 rows -> mean 0.016) costs 0.0008 at lam_v 0.05; uniform shouting (mean 7)
+     costs 0.35. Keep it.
 F20  Bounded geodesic step (sphere exp, tangent v, clamped angle). Norm exact, identity at
      v=0, no cap, no dead RADIAL gradient.
 F15  tanh cap n -> c*tanh(n/c) is a CONTRACTION for every n>0, applied every Euler step: an
@@ -93,7 +107,7 @@ F15  tanh cap n -> c*tanh(n/c) is a CONTRACTION for every n>0, applied every Eul
 F16  Writer added branch outputs to RAW W (rows O(1)) while branches read AdaLN(W) (row norm
      sqrt(d) ~ 19.6): the state was ~4% of the internal signal. Fix: scale by sqrt(d).
 F18  Zero-init branch OUTPUT projections is the identity start that works; a scalar gain is
-     not. lam_div (cos^2) is STATIONARY at consensus -- now superseded by cond_barrier.
+     not. lam_div (cos^2) is STATIONARY at consensus -- superseded by cond_barrier.
 E10  Memory-free irreducible error at cos(q,z)=0.797: 0.412 at t=.06, 0.942 at .44, 1.321 at
      .75, 1.075 at .94; with exact z it is 0 at EVERY t. Memory matters MORE at high t. The
      S10 Beta tilt is RETAINED.
@@ -114,10 +128,14 @@ MONITORS: raw = pre-clamp angle (rad); bite = excess angle; hit = clamp fraction
     ang = pre-clamp angle, LIVE (priced by --lam_v); disp = net ||W1-W0|| per write;
     zdep = ||v(Z)-v(Z_shuffled)||/||v(Z)|| (~0 => content-blind);
     wh = write-path output projection norm; wsel = write-head max attention over rows
-    (1/K = no placement, FORCED once rank1); cbar = cond_barrier value.
-PASS CONDITION AT STEP 500, NOT 6000: rank1 < 0.3 AND wsel > 0.10.
+    (1/K = no placement, FORCED once rank1);
+    cbar = the barrier value THE LOSS USES (window mean under --cond_where write,
+           endpoint under --cond_where endpoint);
+    rdy  = relative read-error reduction, perfect slots vs W_init, on the training batch.
+PASS AT THE FIRST LOG AFTER UNFREEZE: rank1 < 0.3, cbar < 20, zdep > 0.05.
+The step-600 transient shows those numbers are reachable together.
 EXPECTED STEP-1: |W| 1.000 disp 0.1247 raw 0.0000 hit 0.00 row 0.000 rank1 0.050
-sa 0.000 wh 0.000 zdep 0.000 wsel ~0.17 cbar ~ -3.0 gW 0.00000 scaf 0.000 WARM.
+cbar ~ -1.9 sa 0.000 wh 0.000 zdep 0.000 wsel ~0.17 rdy ~0.00 gW 0.00000 WARM.
 Needs cfmmem_data.py with the Zc, home and Ztok fields.
 """
 import argparse, copy, math, random
@@ -227,7 +245,7 @@ class WriterVelocity(nn.Module):
         return self.out(self.nf(H))
 
 class ReaderVelocity(nn.Module):
-    """Unchanged since patch 6. SOLVED and robust (headroom +0.112 after 5500 collapsed steps)."""
+    """Unchanged since patch 6. SOLVED and robust."""
     def __init__(self, d, d_t=128, hidden=512, heads=4):
         super().__init__()
         self.t = TimeEmb(d_t)
@@ -276,10 +294,11 @@ def cap_tanh(W, c):
 CAPS = {"sphere": cap_sphere, "proj": cap_proj, "tanh": cap_tanh}
 
 def cond_barrier(W, eps=0.1):
-    """F25: -log det(G + eps I), G = W W^T. DIVERGES as rows align, so the absorbing
-    rank-1 diagonal cannot be ENTERED. Replaces cos^2 lam_div, which is STATIONARY there.
+    """F25/F26: -log det(G + eps I), G = W W^T. DIVERGES as rows align.
     Cholesky rather than logdet: G is PSD so G+eps I is SPD and the factorisation always
-    succeeds; at eps=0.1 the spectrum lies in [eps, K+eps], condition ~321 (fp32-safe)."""
+    succeeds; at eps=0.1 the spectrum lies in [eps, K+eps], condition ~321 (fp32-safe).
+    F26: apply this INSIDE the unroll (--cond_where write), not just at the endpoint --
+    once rows are identical the writer cannot act differentially on the barrier's push."""
     G = W @ W.transpose(1, 2)
     K = W.shape[1]
     eye = torch.eye(K, device=W.device, dtype=W.dtype).unsqueeze(0)
@@ -287,7 +306,7 @@ def cond_barrier(W, eps=0.1):
     return -2.0 * torch.log(L.diagonal(dim1=-2, dim2=-1)).sum(-1).mean()
 
 def diversity_loss(W):
-    """F18: cos^2. STATIONARY at exact consensus -> cannot escape rank1. Kept for A/B only."""
+    """F18: cos^2. STATIONARY at exact consensus. Kept for A/B only."""
     Wn = F.normalize(W, dim=-1)
     G = Wn @ Wn.transpose(1, 2)
     K = W.shape[1]
@@ -408,13 +427,14 @@ def oracle_state(model, z, mode="single"):
     return z.unsqueeze(1) if pad is None else torch.cat([z.unsqueeze(1), pad], 1)
 
 # ---------------------------------------------------------------- one episode
-def run_episode(model, bt, L, label, grad, memory=True, m_tok=1):
+def run_episode(model, bt, L, label, grad, memory=True, m_tok=1,
+                cond_where="write", cond_eps=0.1):
     Z, Zc = bt["Z"], bt["Zc"]
     Zt = bt.get("Ztok", None)
     assert m_tok <= 1 or Zt is not None, "--m_tok 3 needs cfmmem_data.py with Ztok"
     B, T, d = Z.shape
     W = model.W_init.unsqueeze(0).expand(B, -1, -1)
-    raw, disp, last = [], [], None
+    raw, disp, last, cbars = [], [], None, []
     stats = {"bite": [], "hit": [], "raw": [], "ang": []}
     for t in range(T):
         with torch.no_grad():
@@ -427,16 +447,24 @@ def run_episode(model, bt, L, label, grad, memory=True, m_tok=1):
             W1 = model.write(W, Zi, stats if win else None)
         if win:
             disp.append((W1 - W).norm(dim=-1).mean().detach())
+            if cond_where == "write":
+                cbars.append(cond_barrier(W1, cond_eps))    # F26: LIVE, at the point of formation
         if t == T - 1:
             last = (W, W1, Zi)
         W = W1
     w, b = model.item_weights(model.norm_surprise(torch.stack(raw, 1)), label)
     if grad and memory and W.requires_grad:
         W.retain_grad()
+    if cbars:
+        cbar = torch.stack(cbars).mean()
+    elif grad and memory and W.requires_grad:
+            cbar = cond_barrier(W, cond_eps)                # endpoint mode
+    else:
+        cbar = torch.zeros((), device=Z.device)
     mean = lambda xs: torch.stack(xs).mean() if xs else torch.zeros((), device=Z.device)
     return W, dict(w=w, b=b, disp=mean(disp), bite=mean(stats["bite"]),
                    hit=mean(stats["hit"]), raw=mean(stats["raw"]),
-                   ang=mean(stats["ang"]), last=last)
+                   ang=mean(stats["ang"]), cbar=cbar, last=last)
 
 # ---------------------------------------------------------------- losses
 def probe_meta(bt, w_item):
@@ -526,6 +554,20 @@ def to_dev(bt, dev):
 
 # ---------------------------------------------------------------- probes
 @torch.no_grad()
+def reader_readiness(model, bt, w_item):
+    """F26: relative read-error reduction, perfect slots vs W_init, on the TRAINING batch.
+    The writer must not be trained before this is meaningfully positive. Cheap: 2 forwards."""
+    B, P, d = bt["q"].shape
+    q, z, ab, w = probe_meta(bt, w_item)
+    x0 = q + model.sigma * torch.randn_like(q)
+    t = model.sample_t(w, ab).unsqueeze(-1)
+    Wi = expand_state(model.W_init.unsqueeze(0).expand(B, -1, -1), B, P)
+    Wt = expand_state(teacher_state(model, bt["Z"]), B, P)
+    ei = (w * model.err(Wi, t, q, z, x0)).mean()
+    et = (w * model.err(Wt, t, q, z, x0)).mean()
+    return ((ei - et) / ei.clamp_min(1e-6)).item()
+
+@torch.no_grad()
 def z_dependence(model, W, Z):
     """F23: ||v(W,Z) - v(W,Z_shuffled)|| / ||v(W,Z)||. ~0 => content-blind. Needs B > 1."""
     B = W.shape[0]
@@ -539,7 +581,7 @@ def z_dependence(model, W, Z):
 @torch.no_grad()
 def write_selectivity(model, W, Z):
     """F24/F25: mean MAX attention over ROWS, write head of block 0 at t=0.
-    1/K is FORCED once rank1 (identical rows -> identical keys -> uniform). nan in legacy."""
+    1/K is FORCED once rank1. nan in legacy mode."""
     blk = model.writer.blocks[0]
     if blk.wh is None:
         return float("nan")
@@ -741,13 +783,12 @@ def main():
     ap.add_argument("--ls_init", type=float, default=1.0)
     ap.add_argument("--no_wscale", action="store_true")
     ap.add_argument("--no_zinit", action="store_true")
-    ap.add_argument("--no_sa", action="store_true", help="F25: drop the consensus driver")
-    ap.add_argument("--lam_cond", type=float, default=0.02,
-                    help="F25: log-det barrier weight. DIVERGES at collapse (prevention).")
-    ap.add_argument("--cond_eps", type=float, default=0.1,
-                    help="F25: barrier floor. 0.1 is well-scaled; 1e-3 is over-stiff.")
-    ap.add_argument("--lam_div", type=float, default=0.0,
-                    help="F18 cos^2: STATIONARY at collapse. Off; superseded by --lam_cond.")
+    ap.add_argument("--no_sa", action="store_true")
+    ap.add_argument("--lam_cond", type=float, default=0.02)
+    ap.add_argument("--cond_eps", type=float, default=0.1)
+    ap.add_argument("--cond_where", choices=["write", "endpoint"], default="write",
+                    help="F26: write = barrier inside the unroll (act where collapse forms)")
+    ap.add_argument("--lam_div", type=float, default=0.0)
     ap.add_argument("--oracle_train", choices=["copies", "single"], default="copies")
     ap.add_argument("--oracle_eval", choices=["copies", "single"], default="single")
     ap.add_argument("--oracle_mode", choices=["copies", "single"], default=None)
@@ -758,7 +799,8 @@ def main():
     ap.add_argument("--lam_cap", type=float, default=1e-3)
     ap.add_argument("--lam_or", type=float, default=0.25)
     ap.add_argument("--lam_str", type=float, default=0.0)
-    ap.add_argument("--warm_steps", type=int, default=400)
+    ap.add_argument("--warm_steps", type=int, default=1800,
+                    help="F26: phi frozen until the reader is state-sensitive (~1400-1730 measured)")
     ap.add_argument("--p_teach", type=float, default=1.0)
     ap.add_argument("--p_teach_min", type=float, default=0.25)
     ap.add_argument("--teach_steps", type=int, default=1500)
@@ -820,7 +862,8 @@ def main():
     mode = "cue-only (no_memory)" if args.no_memory else f"memory, label={args.label}"
     print(f"{mode} | sigma {args.sigma} | WRITE_HEAD {args.write_head} sa {not args.no_sa} "
           f"| STEP {args.step_mode} theta_write {args.theta_write:.4f} lam_v {args.lam_v} "
-          f"| COND lam {args.lam_cond} eps {args.cond_eps} (lam_div {args.lam_div}) r {args.cap_c} "
+          f"| COND lam {args.lam_cond} eps {args.cond_eps} WHERE {args.cond_where} "
+          f"(lam_div {args.lam_div}) r {args.cap_c} "
           f"| wscale {not args.no_wscale} zinit {not args.no_zinit} ls {args.ls_init} "
           f"m_tok {args.m_tok} rand_pad {args.rand_pad} "
           f"| ORACLE train {args.oracle_train} eval {args.oracle_eval} | clip {args.clip} "
@@ -833,7 +876,8 @@ def main():
         tr.T, tr.n_home = T_cur, int(T_cur * tr.p_home)
         bt = to_dev(tr.batch(args.B), dev)
         W, info = run_episode(model, bt, min(args.L, T_cur), args.label, grad=True,
-                              memory=not args.no_memory, m_tok=args.m_tok)
+                              memory=not args.no_memory, m_tok=args.m_tok,
+                              cond_where=args.cond_where, cond_eps=args.cond_eps)
         warm = step <= args.warm_steps
         opt.param_groups[1]["lr"] = 0.0 if warm else args.lr_w
         if warm:
@@ -855,7 +899,7 @@ def main():
         if args.lam_v > 0 and not warm:
             loss = loss + args.lam_v * info["ang"]           # F22: price per radian
         if args.lam_cond > 0 and not warm:
-            loss = loss + args.lam_cond * cond_barrier(W, args.cond_eps)   # F25: PREVENTION
+            loss = loss + args.lam_cond * info["cbar"]       # F26: placement decided in run_episode
         if args.lam_div > 0 and not warm:
             loss = loss + args.lam_div * diversity_loss(W)   # F18: A/B only
         if args.lam_str > 0 and info["last"] is not None:
@@ -902,13 +946,14 @@ def main():
             Zl = bt["Z"][:, -1:] if args.m_tok <= 1 else bt["Ztok"][:, -1]
             zdep = z_dependence(model, Wd, Zl)
             wsel = write_selectivity(model, Wd, Zl)
-            cbar = cond_barrier(Wd, args.cond_eps).item()                    # F25 monitor
+            rdy = reader_readiness(model, bt, info["w"])                     # F26 sequencing
             print(f"step {step:5d} T {T_cur:2d} | read {L_read.item():7.3f} oracle {L_or.item():7.3f} "
                   f"scaf {L_sc.item():7.3f} | disp {float(info['disp']):.4f} raw {float(info['raw']):.4f} "
                   f"bite {float(info['bite']):.4f} hit {float(info['hit']):.2f} |grad phi| {float(g_w):.4f} "
                   f"gW {gW:.5f} |W| {W.norm(dim=-1).mean().item():.3f} xep {xep:.3f} row {rowcos:.3f} "
-                  f"rank1 {top1:.3f} cbar {cbar:7.2f} lstd {lstd:.4f} sa {san:.3f} wh {whn:.3f} "
-                  f"zdep {zdep:.3f} wsel {wsel:.3f} | s_ema {model.s_ema.item():.2f}"
+                  f"rank1 {top1:.3f} cbar {float(info['cbar']):7.2f} lstd {lstd:.4f} sa {san:.3f} "
+                  f"wh {whn:.3f} zdep {zdep:.3f} wsel {wsel:.3f} rdy {rdy:+.3f} "
+                  f"| s_ema {model.s_ema.item():.2f}"
                   + (f" | teach |dW| {float(tn):.3f} skip {tskip}" if args.lam_teach > 0 else "")
                   + ("  WARM" if warm else ""))
         if step % args.eval_every == 0 and step != args.steps:

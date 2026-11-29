@@ -1,4 +1,4 @@
-"""cfmmem_data.py -- Phase 0 data layer for CFMMEM (patch 4-10, unchanged).
+"""cfmmem_data.py -- Phase 0 data layer for CFMMEM (patch 4-11, unchanged).
 
   python cfmmem_data.py prep  --books 300 --cache gut_minilm.pt
   python cfmmem_data.py check --cache gut_minilm.pt
