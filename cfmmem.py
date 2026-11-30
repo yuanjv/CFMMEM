@@ -1,68 +1,49 @@
 """cfmmem.py -- CFMMEM v0.1 + patch 18.
 
-  python cfmmem.py --cache gut_minilm.pt --steps 6000 --save ck.pt --save_all --abort_on_collapse
-  python cfmmem.py --cache gut_minilm.pt --steps 2500 --lr_warm_ramp 0    # A/B: no ignition ramp
-  python cfmmem.py --cache gut_minilm.pt --steps 6000 --cond_eps 0.001    # sharper rank barrier
+  python cfmmem.py --cache gut_minilm.pt --steps 6000 --save ck.pt --save_all
+  python cfmmem.py --cache gut_minilm.pt --steps 6000 --lam_store 0.0     # decisive A/B
+  python cfmmem.py --cache gut_minilm.pt --steps 6000 --lam_id 1.0        # store + hinge
 
 ======================================================================
-F34 -- THE IGNITION RAMP IS NECESSARY; RESTORE IT (patch 18)
+F34 -- DIRECT STORAGE IS THE MECHANISM THAT WORKS (patch 18)
 ======================================================================
-patch 17 confirmed the F33 bug fix: warm is clean at every step
-  (row 0.000 / rank1 0.050 / cbar -1.90 / disp 0.0000 / gW 0.00000, store ~0.997 constant).
-  The shared-init content channel is closed.
+BREAKTHROUGH (user's store variant): first configuration in the record with CONTENT
+  significantly > 0, SUSTAINED across six consecutive evals and trending up:
+      @3000 +0.0034 [+0.0008,+0.0057]   @4000 +0.0053 [+0.0034,+0.0076]
+      @4500 +0.0060 [+0.0037,+0.0085]   @5500 +0.0037 [+0.0028,+0.0045]
+      final +0.0068 [+0.0048,+0.0085]   (sigma=0 +0.0039 [+0.0025,+0.0053])
+  with a HEALTHY state throughout: rank1 0.227, row 0.132, cbar 1.73, zdep 0.53, xep 0.878.
+  Quality check: at sigma=0 generic +0.0045 vs CONTENT +0.0039 -> 87% of the memory's
+  benefit is CONTENT-SPECIFIC, not broadcast. Magnitude is still small (2.7% of headroom)
+  but the KIND of gain is finally right.
 
-TWO FACTS FROM THE p17 LOG:
-  (1) store 0.693 at 1850 with row 0.934 IS THE BROADCAST SOLUTION. If every row ~ u, then
-      store = 1 - cos(u, z_t) ~ 1 - 0.307 -- the MEAN-ITEM direction. L_store fell by
-      collapsing onto the average item, not by placing items. Its gradient is symmetrised by
-      the same broadcast the writer emits at ignition (wsel 0.156, near-uniform).
-  (2) ACROSS p13-p17, EVERY run WITHOUT the ignition lr-ramp collapsed at +50. The ONLY run
-      that did not was p12 WITH it (rank1 0.145, cbar 12.3). Removing the ramp in p13 (on the
-      principle "no hardcoded schedule constants") was the wrong call: at full lr, wh reaches
-      ~3.9 within 50 steps and locks into the first gradient direction (the broadcast); the
-      barrier and L_store never get to shape placement.
+CONTROL (p17: stable base + L_id, NO store): RANK gate PASS @1850 (rank1 0.114) then
+  re-collapsed by 2000 with zdep 0.000 throughout. L_id ALONE IS INERT.
 
-FIX: RESTORE the ignition ramp (--lr_warm_ramp, default 200). It is an OPTIMIZER TRUST REGION
-  on the writer, not a scale hack: lr_w ramps 0 -> lr_w over the first N steps after warm-up.
-  One change vs p17, for clean attribution. Everything else kept: fixed W_init (F33), bnorm
-  (F30), sa OFF (F31), L_store post-warm (F32/F33), cond_barrier, L_id, angle trust region.
+LESSON: the writer needs a DIRECT storage target. Every reader-mediated content pressure
+  (L_read, L_id, scaffold) found the broadcast shortcut first. A term that says "the row you
+  wrote to must contain the item" got traction in ~50 steps.
 
-OPTIONAL loss-side lever (untested here, kept at the current default for attribution):
-  --cond_eps 0.001 sharpens the rank barrier's repulsion 10-100x in the row 0.9-0.99 range
-  where collapse FORMS (eps 0.1 rounds the divergence into a soft penalty). Cholesky of
-  G + 1e-3 I on K=32 is fp32-safe. Try it if rank holds but content stalls.
+THIS FILE:
+  * L_store (DIRECT, no reader): sum_k a_k * (1 - cos(W_post_k, z)), where a is the
+    WriteHead's placement attention for that item. Couples PLACEMENT and CONTENT;
+    differentiable through the geodesic write; ~1.0 at init (a~uniform, cos~0), -> 0 as the
+    attended row aligns. Averaged over substeps and window writes.
+  * W_init FIXED (unit-norm random frame, requires_grad=False by default). Unwritten rows
+    stay a diverse fixed basis -> removes a collapse pathway. --learn_winit to A/B.
+  * CONTENT GATE FIX: idg is hardwired 0 when lam_id=0, so the old gate was VACUOUS and
+    would have aborted a SUCCESSFUL run. Now gates on zdep/xep when the hinge is off.
+  * Working config kept as defaults: sa OFF, bnorm ON, wscale 1.0, quadratic angle price,
+    lr ramp 200, randomised early/late window, tanh angle squash, scaffold, warm 1800,
+    p_teach_min 0.25, cond_barrier inside unroll, CRN audit, derived RANK gate.
+  * lam_id defaults 0.0 (reproduces the working run). Turn it ON to amplify: now that
+    xep < 1 there IS episode structure for the hinge to discriminate.
+  READER: SOLVED AND ROBUST. STOP TOUCHING IT.
 
-======================================================================
-CARRIED-FORWARD FINDINGS (condensed)
-======================================================================
-F33  W_init must be a FIXED BUFFER and L_store POST-WARM. A trainable shared init let L_store
-     encode the average item into "empty" during warm (row 0 -> 1.000 while phi frozen).
-F32  L_store = sum_k a_k (1 - cos(W1_k, z_t)), a = WriteHead placement (stop-grad). Writer-side
-     item trace. LIMITATION (F34): its gradient is symmetrised if the writer broadcasts at
-     ignition; the ramp is what keeps the writer near identity long enough for it to bite.
-F31  sa removal did not fix collapse -> sa not necessary; any row-independent broadcast
-     suffices and the objective rewards it.
-F30  bnorm: normalize each branch by MEAN ROW NORM (per sample) -> scale-free residual,
-     preserves WriteHead row selectivity. Do NOT normalize per-row.
-F29  L_id hinge: gap=e(W_swap)-e(W_own), stop-grad negative; margin DERIVED per batch.
-     Degenerate at the episode-symmetric point.
-F28  randomised grad window covers FIRST L writes; final write always grad-enabled; tanh
-     angle squash inside exp (norm exact).
-F26  barrier acts WHERE degeneracy forms; writer not trained before reader state-sensitive.
-F25  rank-1 invariant manifold; cond_barrier=-logdet(G+eps I) diverges as rows align.
-F24  WriteHead transposed: query Z, keys W, values Z, softmax over K ROWS -> item selects row.
-F22  hard clamp dead magnitude gradient; price angle in loss (quadratic).
-F20  bounded geodesic step: norm exact, identity at v=0, no radial clock.
-F18  zero-init branch OUTPUT projections = identity start. cos^2 stationary at consensus.
-F16  scale matching -- superseded by F30. F15 tanh row-norm cap = forgetting clock (not the
-     angle squash inside exp).
-E10  memory matters MORE at high t; Beta tilt retained. CRN ~70x tighter CIs.
-AUDIT cluster on HOME BOOK; headroom gate; with mem-shuf at 0, S_b measures item difficulty.
-WARNING rho == f(delay) in item_weights -> S_rho not identifiable; not reported.
-
-MONITORS: raw/bite/hit/ang (angle, priced); disp; zdep; wh; wsel; cbar; rdy; idg;
-    store = L_store (should fall BELOW the broadcast floor 1 - ||mean item||, not to it).
-Needs cfmmem_data.py with the Zc, home and Ztok fields.
+CARRIED FORWARD: F30 bnorm; F29 identifiability hinge (margin derived per batch);
+  F28 randomised window + tanh squash; F26 barrier where degeneracy forms; F25 rank-1
+  invariant manifold / log-det barrier; F24 transposed WriteHead; F20 bounded geodesic;
+  F18 zero-init identity start. WARNING rho == f(delay) -> S_rho not identifiable.
 """
 import argparse, copy, math, random
 import torch, torch.nn as nn, torch.nn.functional as F
@@ -95,22 +76,19 @@ class AdaLN(nn.Module):
         return self.ln(x) * (1 + g) + b
 
 def bnorm(x):
-    """F30: normalize a branch by its MEAN ROW NORM (per sample) -> scale-free residual,
-    preserves relative row magnitudes (WriteHead selectivity). bnorm(0)=0 (identity start)."""
+    """F30: normalize a branch by its MEAN ROW NORM (per sample). Preserves relative row
+    magnitudes (WriteHead selectivity). bnorm(0)=0 -> identity start."""
     scale = x.norm(dim=-1, keepdim=True).mean(dim=1, keepdim=True).clamp_min(1e-12)
     return x / scale
 
 class WriteHead(nn.Module):
-    """F24: the ITEM selects its ROW. query Z, keys W, values Z, softmax over K rows.
-    Cosine attention, learnable scale, output projection zero-init."""
+    """F24: item selects its ROW. query Z, keys W, values Z, softmax over K rows."""
     def __init__(self, d, heads=4, logit_scale=10.0):
         super().__init__()
-        assert d % heads == 0, "d must be divisible by heads"
+        assert d % heads == 0
         self.h, self.dh = heads, d // heads
-        self.q = nn.Linear(d, d)
-        self.k = nn.Linear(d, d)
-        self.v = nn.Linear(d, d)
-        self.o = nn.Linear(d, d)
+        self.q = nn.Linear(d, d); self.k = nn.Linear(d, d)
+        self.v = nn.Linear(d, d); self.o = nn.Linear(d, d)
         nn.init.zeros_(self.o.weight); nn.init.zeros_(self.o.bias)
         self.scale = nn.Parameter(torch.tensor(float(logit_scale)))
 
@@ -119,7 +97,7 @@ class WriteHead(nn.Module):
         sp = lambda x, f: f(x).view(B, -1, self.h, self.dh).transpose(1, 2)
         q, k, v = sp(Z, self.q), sp(W, self.k), sp(Z, self.v)
         q, k = F.normalize(q, dim=-1), F.normalize(k, dim=-1)
-        a = ((q @ k.transpose(-1, -2)) * self.scale).softmax(-1)   # (B,h,m,K) over ROWS
+        a = ((q @ k.transpose(-1, -2)) * self.scale).softmax(-1)      # (B,h,m,K)
         inj = (a.transpose(-1, -2) @ v).transpose(1, 2).reshape(B, K, d)
         out = self.o(inj)
         return (out, a) if return_attn else out
@@ -144,19 +122,23 @@ class WriterBlock(nn.Module):
         self.g2 = nn.Parameter(torch.full((d,), ls_init))
         self.g3 = nn.Parameter(torch.full((d,), ls_init))
 
-    def forward(self, W, Z, e):
+    def forward(self, W, Z, e, attn_out=None):
         if self.use_sa:
             h = self.n1(W, e)
             W = W + self.g1 * bnorm(self.sa(h, h, h, need_weights=False)[0])
         h = self.n2(W, e)
         if self.wh is not None:
-            W = W + self.g2 * bnorm(self.wh(h, Z))
+            if attn_out is None:
+                W = W + self.g2 * bnorm(self.wh(h, Z))
+            else:
+                inj, a = self.wh(h, Z, return_attn=True)
+                attn_out.append(a)                                   # F34: placement
+                W = W + self.g2 * bnorm(inj)
         else:
             W = W + self.g2 * bnorm(self.ca(h, Z, Z, need_weights=False)[0])
         return W + self.g3 * bnorm(self.mlp(self.n3(W, e)))
 
 class WriterVelocity(nn.Module):
-    """F30/F31: mean-row-norm normalized branches, sa OFF by default, unit-gauge residual."""
     def __init__(self, d, d_t=128, layers=2, ls_init=1.0, wscale=1.0, use_sa=False,
                  zinit=True, write_head="transposed"):
         super().__init__()
@@ -170,22 +152,12 @@ class WriterVelocity(nn.Module):
         nn.init.zeros_(self.out.weight); nn.init.zeros_(self.out.bias)
         self.s = wscale
 
-    def forward(self, W, t, Z):
+    def forward(self, W, t, Z, attn_out=None):
         e, Z = self.t(t), self.zin(Z)
         H = W * self.s
-        for blk in self.blocks:
-            H = blk(H, Z, e)
+        for i, blk in enumerate(self.blocks):
+            H = blk(H, Z, e, attn_out if i == 0 else None)             # capture block 0
         return self.out(self.nf(H))
-
-    def placement(self, W, Z):
-        """F32: block-0 WriteHead attention over ROWS, averaged over heads/tokens -> (B,K)."""
-        blk = self.blocks[0]
-        e = self.t(torch.zeros(W.shape[0], 1, device=W.device))
-        h = blk.n2(W * self.s, e)
-        if blk.wh is not None:
-            _, a = blk.wh(h, self.zin(Z), return_attn=True)
-            return a.mean(dim=(1, 2))
-        return torch.full((W.shape[0], W.shape[1]), 1.0 / W.shape[1], device=W.device)
 
 class ReaderVelocity(nn.Module):
     """Unchanged since patch 6. SOLVED and robust. DO NOT TOUCH."""
@@ -216,7 +188,7 @@ def _tnorm(v):
     return v.pow(2).sum(-1, keepdim=True).add(1e-12).sqrt()
 
 def sphere_exp(W, v, r, theta_max):
-    """F20/F28: bounded geodesic step, norm EXACT, identity at v=0, smooth bounded angle."""
+    """F20/F28: bounded geodesic step, norm EXACT, identity at v=0; th=tmax*tanh(n/tmax)."""
     u = F.normalize(W, dim=-1)
     v = v - (v * u).sum(-1, keepdim=True) * u
     n = _tnorm(v)
@@ -237,8 +209,7 @@ def cap_tanh(W, c):
 CAPS = {"sphere": cap_sphere, "proj": cap_proj, "tanh": cap_tanh}
 
 def cond_barrier(W, eps=0.1):
-    """F25/F26: -log det(G + eps I), G = W W^T. DIVERGES as rows align. Lower eps sharpens
-    the repulsion in the range where collapse FORMS (see --cond_eps)."""
+    """F25/F26: -log det(G + eps I). DIVERGES as rows align. Cholesky (G PSD)."""
     G = W @ W.transpose(1, 2)
     K = W.shape[1]
     eye = torch.eye(K, device=W.device, dtype=W.dtype).unsqueeze(0)
@@ -252,12 +223,24 @@ def diversity_loss(W):
     K = W.shape[1]
     return ((G.pow(2).sum((1, 2)) - G.diagonal(dim1=1, dim2=2).pow(2).sum(1)) / (K * (K - 1))).mean()
 
+def storage_term(W_post, Z, attn):
+    """F34 DIRECT storage fidelity: the rows the item CHOSE must end up containing it.
+        L = sum_k a_k * (1 - cos(W_post_k, z))
+    a = placement attention (B,h,m,K) averaged over heads/tokens -> (B,K).
+    No reader in the path. ~1.0 at init (a~uniform, cos~0); -> 0 as the attended row aligns.
+    Differentiable w.r.t. BOTH placement (a) and content (W_post)."""
+    a = attn.mean(1).mean(1)                                   # (B,K)
+    z = F.normalize(Z.mean(1), dim=-1).unsqueeze(1)            # (B,1,d)
+    cos = (F.normalize(W_post, dim=-1) * z).sum(-1)            # (B,K)
+    return (a * (1.0 - cos)).sum(-1).mean()
+
 # ---------------------------------------------------------------- model
 class CFMMEM(nn.Module):
     def __init__(self, K=32, d=384, S_w=3, S_r=6, kappa=2.0, eps=0.1, sigma=0.05,
                  p_uniform=0.2, tau_r=10.0, w_max=5.0, cap_c=1.0, cap_mode="sphere",
                  tangent=True, ls_init=1.0, wscale=1.0, use_sa=False, zinit=True,
-                 step_mode="geodesic", theta_write=0.5, rand_pad=False, write_head="transposed"):
+                 step_mode="geodesic", theta_write=0.5, rand_pad=False,
+                 write_head="transposed", learn_winit=False):
         super().__init__()
         self.K, self.d, self.S_w, self.S_r = K, d, S_w, S_r
         self.kappa, self.eps, self.sigma, self.cap_c = kappa, eps, sigma, cap_c
@@ -265,18 +248,20 @@ class CFMMEM(nn.Module):
         self.cap, self.tangent = CAPS[cap_mode], tangent
         self.step_mode, self.theta_write = step_mode, theta_write
         self.rand_pad = rand_pad
-        # F33: FIXED reference frame. All content must come from writes.
-        self.register_buffer("W_init", F.normalize(torch.randn(K, d), dim=-1))
+        # F34: FIXED unit-norm random frame. Unwritten rows stay a diverse basis.
+        self.W_init = nn.Parameter(F.normalize(torch.randn(K, d), dim=-1),
+                                   requires_grad=learn_winit)
         self.writer = WriterVelocity(d, ls_init=ls_init, wscale=wscale, use_sa=use_sa,
                                      zinit=zinit, write_head=write_head)
         self.reader = ReaderVelocity(d)
         self.register_buffer("s_ema", torch.ones(()))
 
-    def write(self, W, Z, stats=None):
+    def write(self, W, Z, stats=None, store_out=None):
         tmax = self.theta_write / self.S_w
         for s in range(self.S_w):
             t = torch.full((W.shape[0], 1), s / self.S_w, device=W.device)
-            v = self.writer(W, t, Z) / self.S_w
+            attns = [] if store_out is not None else None
+            v = self.writer(W, t, Z, attn_out=attns) / self.S_w
             if self.step_mode == "geodesic":
                 u = F.normalize(W, dim=-1)
                 vt = v - (v * u).sum(-1, keepdim=True) * u
@@ -292,14 +277,14 @@ class CFMMEM(nn.Module):
                     u = W / W.norm(dim=-1, keepdim=True).clamp_min(1e-6)
                     v = v - (v * u).sum(-1, keepdim=True) * u
                 Wr = W + v
-                Wc = self.cap(Wr, self.cap_c)
+                W = self.cap(Wr, self.cap_c)
                 if stats is not None:
-                    nn_, nc_ = Wr.norm(dim=-1), Wc.norm(dim=-1)
-                    stats["bite"].append((Wr - Wc).norm(dim=-1).mean().detach())
-                    stats["hit"].append(((nn_ - nc_) > 0.1 * self.cap_c).float().mean().detach())
-                    stats["raw"].append((Wr - W).norm(dim=-1).mean().detach())
                     stats["ang"].append(_tnorm(v).mean())
-                W = Wc
+                    stats["raw"].append(_tnorm(v).mean().detach())
+                    stats["bite"].append(torch.zeros((), device=W.device))
+                    stats["hit"].append(torch.zeros((), device=W.device))
+            if store_out is not None and attns:
+                store_out.append(storage_term(W, Z, attns[0]))
         return W
 
     def err(self, W, t, q, z, x0):
@@ -356,7 +341,7 @@ def _padding(model, B, n, d, dev):
 
 def teacher_state(model, Z):
     B, T, d = Z.shape
-    assert T <= model.K, "teacher state needs T <= K"
+    assert T <= model.K
     pad = _padding(model, B, model.K - T, d, Z.device)
     return Z if pad is None else torch.cat([Z, pad], 1)
 
@@ -369,11 +354,10 @@ def oracle_state(model, z, mode="single"):
 
 # ---------------------------------------------------------------- one episode
 def run_episode(model, bt, L, label, grad, memory=True, m_tok=1,
-                cond_where="write", cond_eps=0.1, p_early=0.5, lam_store=1.0):
-    """F28 window; F32/F33: L_store on window writes (W_init fixed -> trains only phi)."""
+                cond_where="write", cond_eps=0.1, p_early=0.5, want_store=False):
     Z, Zc = bt["Z"], bt["Zc"]
     Zt = bt.get("Ztok", None)
-    assert m_tok <= 1 or Zt is not None, "--m_tok 3 needs cfmmem_data.py with Ztok"
+    assert m_tok <= 1 or Zt is not None
     B, T, d = Z.shape
     early = bool(torch.rand(()).item() < p_early)
     W = model.W_init.unsqueeze(0).expand(B, -1, -1)
@@ -386,17 +370,15 @@ def run_episode(model, bt, L, label, grad, memory=True, m_tok=1,
             continue
         Zi = Z[:, t:t + 1] if m_tok <= 1 else Zt[:, t]
         win = grad and (t == T - 1 or ((t < L) if early else (t >= T - L)))
+        st = [] if (win and want_store) else None
         with torch.set_grad_enabled(win):
-            W1 = model.write(W, Zi, stats if win else None)
+            W1 = model.write(W, Zi, stats if win else None, store_out=st)
         if win:
             disp.append((W1 - W).norm(dim=-1).mean().detach())
             if cond_where == "write":
                 cbars.append(cond_barrier(W1, cond_eps))
-            if lam_store > 0:                                   # F32: item trace
-                a = model.writer.placement(W, Zi).detach()      # (B,K) model's choice, stop-grad
-                zt = F.normalize(Zi.mean(1), dim=-1)            # (B,d) item direction
-                cs = (F.normalize(W1, dim=-1) * zt.unsqueeze(1)).sum(-1)   # (B,K)
-                stores.append((a * (1.0 - cs)).sum(-1).mean())
+            if st:
+                stores.extend(st)
         if t == T - 1:
             last = (W, W1, Zi)
         W = W1
@@ -435,7 +417,7 @@ def retention_loss(model, W, bt, w_item, x0=None, t=None):
     return (w * model.err(expand_state(W, B, P), t, q, z, x0)).mean()
 
 def identifiability_loss(model, W, bt, w_item, rho_id=0.5):
-    """F29 hinge; degenerate at the episode-symmetric point -- L_store bootstraps."""
+    """F29: content hinge. CRN paired own/swap; stop-grad negative; margin DERIVED per batch."""
     B, P, _ = bt["q"].shape
     q, z, ab, w = probe_meta(bt, w_item)
     x0 = q + model.sigma * torch.randn_like(q)
@@ -448,8 +430,7 @@ def identifiability_loss(model, W, bt, w_item, rho_id=0.5):
         e_or = model.err(oracle_state(model, z, "single"), t, q, z, x0)
         margin = rho_id * (e_free - e_or).clamp_min(0)
     gap = e_swap - e_own
-    L = (w * (margin - gap).clamp_min(0)).mean()
-    return L, gap.mean().detach()
+    return (w * (margin - gap).clamp_min(0)).mean(), gap.mean().detach()
 
 def probe_terms(model, W, bt, w_item, p_teach=0.0, oracle_train="copies", p_single=0.0):
     if p_teach > 0:
@@ -581,7 +562,6 @@ def attn_probe(model, bt, dev, grid=(0.15, 0.50, 0.85)):
 @torch.no_grad()
 def evaluate(model, ep, args, dev, n_batches=8, n_xi=4, m_min=0.1):
     model.eval()
-    assert n_batches >= 1
     grid = torch.tensor([.06, .19, .31, .44, .56, .69, .81, .94], device=dev)
     lo, hi = grid <= .25, grid >= .75
     names = ("mem", "abl", "shuf", "teach")
@@ -733,9 +713,7 @@ def main():
     ap.add_argument("--sigma_cue", type=float, default=0.0)
     ap.add_argument("--lr", type=float, default=3e-4)
     ap.add_argument("--lr_w", type=float, default=3e-4)
-    ap.add_argument("--lr_warm_ramp", type=int, default=200,
-                    help="F34: ignition trust region -- ramp lr_w 0->lr_w over this many steps "
-                         "AFTER warm-up. 0 disables (A/B: re-collapses at +50).")
+    ap.add_argument("--lr_warm_ramp", type=int, default=200)
     ap.add_argument("--cap_c", type=float, default=1.0)
     ap.add_argument("--cap_mode", choices=["sphere", "proj", "tanh"], default="sphere")
     ap.add_argument("--no_tangent", action="store_true")
@@ -747,17 +725,17 @@ def main():
     ap.add_argument("--wscale", type=float, default=1.0)
     ap.add_argument("--no_zinit", action="store_true")
     ap.add_argument("--sa", action="store_true", help="A/B: re-enable writer self-attention")
+    ap.add_argument("--learn_winit", action="store_true", help="A/B: unfreeze the W_init frame")
     ap.add_argument("--lam_cond", type=float, default=0.02)
-    ap.add_argument("--cond_eps", type=float, default=0.1,
-                    help="rank-barrier softening. 0.001 sharpens repulsion 10-100x where "
-                         "collapse forms (fp32-safe for K=32).")
+    ap.add_argument("--cond_eps", type=float, default=0.1)
     ap.add_argument("--cond_where", choices=["write", "endpoint"], default="write")
     ap.add_argument("--p_early", type=float, default=0.5)
     ap.add_argument("--lam_div", type=float, default=0.0)
-    ap.add_argument("--lam_id", type=float, default=1.0)
-    ap.add_argument("--rho_id", type=float, default=0.5)
     ap.add_argument("--lam_store", type=float, default=1.0,
-                    help="F32/F33: writer-side item trace, POST-WARM only, trains phi only")
+                    help="F34: DIRECT storage fidelity (the mechanism that works)")
+    ap.add_argument("--lam_id", type=float, default=0.0,
+                    help="F29 content hinge. 0 reproduces the working run; 1.0 = store+hinge")
+    ap.add_argument("--rho_id", type=float, default=0.5)
     ap.add_argument("--oracle_train", choices=["copies", "single"], default="copies")
     ap.add_argument("--oracle_eval", choices=["copies", "single"], default="single")
     ap.add_argument("--oracle_mode", choices=["copies", "single"], default=None)
@@ -793,15 +771,15 @@ def main():
     ap.add_argument("--load", default="")
     ap.add_argument("--seed", type=int, default=0)
     args = ap.parse_args()
-    assert args.T <= args.K and args.P <= args.T0 <= args.T, "need P <= T0 <= T <= K"
+    assert args.T <= args.K and args.P <= args.T0 <= args.T
     assert args.theta_write > 0 and args.cond_eps > 0 and args.wscale > 0
     assert 0.0 <= args.p_early <= 1.0 and 0.0 <= args.rho_id <= 1.0
-    assert args.lr_warm_ramp >= 0
     if args.oracle_mode is not None:
         args.oracle_train = args.oracle_eval = args.oracle_mode
     if args.no_memory:
-        args.p_teach, args.lam_scaf, args.lam_teach, args.lam_id = 0.0, 0.0, 0.0, 0.0
-        args.lam_div = args.lam_cond = args.lam_v = args.lam_store = 0.0
+        args.p_teach, args.lam_scaf, args.lam_teach = 0.0, 0.0, 0.0
+        args.lam_id = args.lam_store = 0.0
+        args.lam_div = args.lam_cond = args.lam_v = 0.0
         args.warm_steps, args.p_teach_min = 0, 0.0
     dev = "cuda" if torch.cuda.is_available() else "cpu"
     torch.manual_seed(args.seed)
@@ -817,54 +795,54 @@ def main():
     held = {b for b in tr.books if b % 10 == 0}
     ev.books, ev.big = [b for b in tr.books if b in held], [b for b in tr.big if b in held]
     tr.books, tr.big = [b for b in tr.books if b not in held], [b for b in tr.big if b not in held]
-    assert tr.big and ev.big, "book split left an empty split"
+    assert tr.big and ev.big
 
     model = CFMMEM(K=args.K, S_w=args.S_w, S_r=args.S_r, kappa=args.kappa, sigma=args.sigma,
                    cap_c=args.cap_c, cap_mode=args.cap_mode, tangent=not args.no_tangent,
-                   ls_init=args.ls_init, wscale=args.wscale,
-                   use_sa=args.sa, zinit=not args.no_zinit,
-                   step_mode=args.step_mode, theta_write=args.theta_write,
-                   rand_pad=args.rand_pad, write_head=args.write_head).to(dev)
+                   ls_init=args.ls_init, wscale=args.wscale, use_sa=args.sa,
+                   zinit=not args.no_zinit, step_mode=args.step_mode,
+                   theta_write=args.theta_write, rand_pad=args.rand_pad,
+                   write_head=args.write_head, learn_winit=args.learn_winit).to(dev)
     if args.load:
         ck = torch.load(args.load, map_location=dev, weights_only=False)
         missing, unexpected = model.load_state_dict(ck["model"], strict=False)
         if missing or unexpected:
             print(f"load note: missing={list(missing)} unexpected={list(unexpected)}")
-        print(f"loaded WEIGHTS from {args.load} (saved at step {ck.get('step', '?')}); "
-              f"schedules RESTART -- not an exact resume")
+        print(f"loaded WEIGHTS from {args.load} (step {ck.get('step','?')}); schedules RESTART")
     wp = list(model.writer.parameters())
     wids = {id(p) for p in wp}
-    rtp = [p for p in model.parameters() if id(p) not in wids]   # W_init is a buffer (F33)
+    rtp = [p for p in model.parameters() if id(p) not in wids]
     opt = torch.optim.AdamW([{"params": rtp, "lr": args.lr},
                              {"params": wp, "lr": args.lr_w}], weight_decay=0.0)
     mode = "cue-only (no_memory)" if args.no_memory else f"memory, label={args.label}"
     print(f"{mode} | sigma {args.sigma} | WRITE_HEAD {args.write_head} sa {args.sa} "
-          f"bnorm True W_init FIXED | STEP {args.step_mode} theta_write {args.theta_write:.4f} "
-          f"tmax {tmax:.4f} lam_v {args.lam_v} (ang/tmax)^2 | COND lam {args.lam_cond} "
-          f"eps {args.cond_eps} WHERE {args.cond_where} (lam_div {args.lam_div}) r {args.cap_c} "
-          f"| ID lam {args.lam_id} rho {args.rho_id} | STORE lam {args.lam_store} (post-warm) "
+          f"bnorm True W_init {'LEARNED' if args.learn_winit else 'FIXED'} "
+          f"| STEP {args.step_mode} theta_write {args.theta_write:.4f} tmax {tmax:.4f} "
+          f"lam_v {args.lam_v} (ang/tmax)^2 | COND lam {args.lam_cond} eps {args.cond_eps} "
+          f"WHERE {args.cond_where} r {args.cap_c} "
+          f"| STORE lam {args.lam_store} | ID lam {args.lam_id} rho {args.rho_id} "
           f"| wscale {args.wscale} zinit {not args.no_zinit} ls {args.ls_init} "
           f"m_tok {args.m_tok} rand_pad {args.rand_pad} "
           f"| ORACLE train {args.oracle_train} eval {args.oracle_eval} | clip {args.clip} "
           f"lr_w {args.lr_w} ramp {args.lr_warm_ramp} p_early {args.p_early} "
           f"| warm {args.warm_steps} p_teach {args.p_teach}->{args.p_teach_min} "
-          f"over {args.teach_steps} | lam_teach {args.lam_teach} from {args.teach_start} "
-          f"| cbar_mid {cbar_mid:.1f} | device {dev} "
+          f"over {args.teach_steps} | cbar_mid {cbar_mid:.1f} | device {dev} "
           f"| train books {len(tr.books)}, eval books {len(ev.books)}")
 
     for step in range(1, args.steps + 1):
         T_cur = args.T if args.curr_steps <= 0 else min(args.T, args.T0 + int((args.T - args.T0) * step / args.curr_steps))
         tr.T, tr.n_home = T_cur, int(T_cur * tr.p_home)
         bt = to_dev(tr.batch(args.B), dev)
+        want_store = args.lam_store > 0 and step > args.warm_steps
         W, info = run_episode(model, bt, min(args.L, T_cur), args.label, grad=True,
                               memory=not args.no_memory, m_tok=args.m_tok,
                               cond_where=args.cond_where, cond_eps=args.cond_eps,
-                              p_early=args.p_early, lam_store=args.lam_store)
+                              p_early=args.p_early, want_store=want_store)
         warm = step <= args.warm_steps
         if warm:
             opt.param_groups[1]["lr"] = 0.0
-        else:                                                   # F34: ignition trust region
-            ramp = 1.0 if args.lr_warm_ramp <= 0 else min(1.0, (step - args.warm_steps) / args.lr_warm_ramp)
+        else:
+            ramp = min(1.0, (step - args.warm_steps) / max(1, args.lr_warm_ramp))
             opt.param_groups[1]["lr"] = args.lr_w * ramp
         if warm:
             p_t = 1.0
@@ -886,9 +864,9 @@ def main():
             L_id, idg = identifiability_loss(model, W, bt, info["w"], args.rho_id)
         else:
             L_id, idg = zero, zero
-        loss = L_read + args.lam_or * L_or + args.lam_cap * L_cap + lam_s * L_sc + args.lam_id * L_id
-        if args.lam_store > 0 and not warm:                      # F33: POST-WARM only
-            loss = loss + args.lam_store * info["store"]
+        L_st = info["store"] if want_store else zero
+        loss = (L_read + args.lam_or * L_or + args.lam_cap * L_cap + lam_s * L_sc
+                + args.lam_id * L_id + args.lam_store * L_st)
         if args.lam_v > 0 and not warm:
             loss = loss + args.lam_v * (info["ang"] / tmax) ** 2
         if args.lam_cond > 0 and not warm:
@@ -943,9 +921,8 @@ def main():
             rdy = reader_readiness(model, bt, info["w"])
             cb = float(info["cbar"].detach())
             print(f"step {step:5d} T {T_cur:2d} | read {L_read.item():7.3f} oracle {L_or.item():7.3f} "
-                  f"scaf {L_sc.item():7.3f} id {L_id.item():6.3f} idg {float(idg):+.4f} "
-                  f"store {float(info['store'].detach()):.3f} "
-                  f"| disp {float(info['disp']):.4f} raw {float(info['raw']):.4f} "
+                  f"scaf {L_sc.item():7.3f} store {float(L_st):.3f} id {L_id.item():6.3f} "
+                  f"idg {float(idg):+.4f} | disp {float(info['disp']):.4f} raw {float(info['raw']):.4f} "
                   f"bite {float(info['bite']):.4f} hit {float(info['hit']):.2f} |grad phi| {float(g_w):.4f} "
                   f"gW {gW:.5f} |W| {W.norm(dim=-1).mean().item():.3f} xep {xep:.3f} row {rowcos:.3f} "
                   f"rank1 {top1:.3f} cbar {cb:7.2f} lstd {lstd:.4f} sa {san:.3f} "
@@ -953,18 +930,21 @@ def main():
                   f"| s_ema {model.s_ema.item():.2f}"
                   + (f" | teach |dW| {float(tn):.3f} skip {tskip}" if args.lam_teach > 0 else "")
                   + ("  WARM" if warm else ""))
-            if step == args.warm_steps + 50:
+            if step == args.warm_steps + 50:                       # RANK gate (derived)
                 ok = cb < cbar_mid
                 print(f"  [RANK GATE @ {step}] cbar {cb:.1f} < midpoint {cbar_mid:.1f} "
                       f"(rank1 {top1:.3f})  ->  {'PASS' if ok else 'FAIL'}")
                 if not ok and args.abort_on_collapse:
                     raise SystemExit("rank collapse at ignition -- aborting.")
-            if step == args.warm_steps + 500:
-                ok = float(idg) > 0.0
-                print(f"  [CONTENT GATE @ {step}] identifiability gap {float(idg):+.4f} > 0 "
-                      f"(zdep {zdep:.3f}, xep {xep:.3f})  ->  {'PASS' if ok else 'FAIL'}")
+            if step == args.warm_steps + 500:                      # CONTENT gate (F34 FIX)
+                if args.lam_id > 0:
+                    ok, msg = float(idg) > 0.0, f"idg {float(idg):+.4f} > 0"
+                else:
+                    ok = (zdep > 0.05 and xep < 0.99)
+                    msg = f"zdep {zdep:.3f} > 0.05 and xep {xep:.3f} < 0.99"
+                print(f"  [CONTENT GATE @ {step}] {msg}  ->  {'PASS' if ok else 'FAIL'}")
                 if not ok and args.abort_on_collapse:
-                    raise SystemExit("content-blind writer -- aborting (raise --lam_store / --lam_id).")
+                    raise SystemExit("content-blind writer -- aborting.")
         if step % args.eval_every == 0 and step != args.steps:
             report(evaluate(model, ev, args, dev), args.P, f"eval @ {step}", args.match_db, args.n_boot)
             if args.save and args.save_all:
