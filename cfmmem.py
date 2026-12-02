@@ -1,7 +1,52 @@
-"""cfmmem.py -- CFMMEM v0.1 + patch 25.
+"""cfmmem.py -- CFMMEM v0.1 + patch 26.
 
   python cfmmem.py --cache gut_minilm.pt --steps 6000 --lam_v 0 --save ck.pt --save_all
   python cfmmem.py --cache gut_minilm.pt --steps 6000 --lam_v 0 --alloc excl --save ck.pt --save_all
+  python cfmmem.py --cache gut_minilm.pt --steps 6000 --lam_v 0 --alloc anchor --writer heur --heur_audit
+
+======================================================================
+F41 -- BOOTSTRAP: IMPORT THE GEOMETRY, THEN HAND OVER (patch 26)
+======================================================================
+The chicken-and-egg: "similar" and "lasts longer" must be learned from
+retrieval gradients, but retrieval gradients need sane writes first.
+Break the loop by IMPORTING both as zero-parameter heuristics that live
+inside the feasible set, then handing over to the learned fields:
+
+  --alloc anchor   allocation by cos(z, W_init anchor) among free rows.
+                   Frozen MiniLM geometry = a trained similarity metric;
+                   the fixed frame turns it into a slot code (random-
+                   projection LSH). Related items settle in the same slot
+                   neighborhoods across episodes, from step 0. Locality
+                   lives in the ASSIGNMENT MAP, not in row-space (which
+                   would fight the cbar hinge). C1, made mechanical.
+  --writer heur    velocity = unit tangent toward z on the locked row,
+                   magnitude 8*tmax (gate saturates -> full theta budget).
+                   No writer parameters in the path -> writer grads are
+                   zero -> reader-only training on non-degenerate states.
+                   Allocation is always anchor-based in this mode.
+  --writer resid   v = v_heur + alpha * v_learn, alpha ramps 0->1 over
+                   --alpha_steps post-warm. The heuristic is a FLOOR the
+                   learned field must beat, never a loss it must satisfy
+                   (A1/A3). Handoff is gated by the paired audit below.
+  --tau0 T         per-slot forgetting: geodesic drift back toward the
+                   anchor at rate 1/(T*(1+decay_s*surprise_at_write)).
+                   Forgetting toward the frame is barrier-FRIENDLY.
+                   Strength bookkeeping + weakest-slot eviction when full
+                   (dormant at T<=K; the path to T>K). --decay_cap bounds
+                   forgetting rad per item. Requires excl/anchor.
+  --heur_audit     5th eval state: the anchor+heur state for the SAME
+                   episode, computed under torch.random.fork_rng so the
+                   main RNG stream (and CRN pairing with p25) is untouched.
+                   Report adds: mem - heur (LEARNED - FLOOR, paired CI)
+                   and heur - shuf (FLOOR CONTENT).
+
+DEFAULTS OFF: --alloc attn/excl, --writer learn, --tau0 0, no --heur_audit
+is bit-identical to patch 25 (regression: the 3000-step excl smoke run).
+
+PREDICTIONS (falsifiable): floor per-slot cos ~ 0.56 at theta 0.5 and
+~0.89 at theta 1.0 (greedy free-anchor start, E[max cos] ~ 0.10 in d=384);
+FLOOR CONTENT sigma0 > 0 well before step 2500; resid is trustworthy only
+when mem - heur CI lower > 0.
 
 ======================================================================
 F40 -- ALLOCATION BY EXCLUSION: ONE ITEM PER SLOT (patch 25)
@@ -20,8 +65,8 @@ FIX: make collision infeasible by construction. run_episode owns an
     to that row; occ is marked at item end. This is the allocation mechanism
     of the Differentiable Neural Computer (Graves et al. 2016: usage +
     allocation weighting) and the competitive softmax of Slot Attention
-    (Locatello et al. 2020) -- both enforce ~one content per slot. It is a
-    structural constraint, not a loss, so there is no hyperparameter.
+    (Locatello et al. 2020) -- both enforce ~one content per slot.
+    It is a structural constraint, not a loss, so there is no hyperparameter.
     It also preserves the intended memory semantics: the write head still
     CHOOSES which free row by content, so related items settle in nearby-but-
     DISTINCT slots (healthy) instead of merging into one slot (destructive).
@@ -174,7 +219,8 @@ class WriterVelocity(nn.Module):
         self.t = TimeEmb(d_t)
         self.zin = nn.Sequential(nn.LayerNorm(d), nn.Linear(d, d))
         self.blocks = nn.ModuleList(
-            WriterBlock(d, d_t, ls_init=ls_init, use_sa=use_sa, zinit=zinit, write_head=write_head)
+            WriterBlock(d, d_t, ls_init=ls_init, use_sa=use_sa, zinit=zinit,
+                        write_head=write_head)
             for _ in range(layers))
         self.nf = nn.LayerNorm(d)
         self.out = nn.Linear(d, d)
@@ -264,7 +310,8 @@ class CFMMEM(nn.Module):
                  p_uniform=0.2, tau_r=10.0, w_max=5.0, cap_c=1.0, cap_mode="sphere",
                  tangent=True, ls_init=1.0, wscale=1.0, use_sa=False, zinit=True,
                  step_mode="geodesic", theta_write=0.5, rand_pad=False,
-                 write_head="transposed", learn_winit=False, alloc="attn"):
+                 write_head="transposed", learn_winit=False, alloc="attn",
+                 writer_mode="learn", tau0=0.0, decay_s=1.0, decay_cap=0.05):
         super().__init__()
         self.K, self.d, self.S_w, self.S_r = K, d, S_w, S_r
         self.kappa, self.eps, self.sigma, self.cap_c = kappa, eps, sigma, cap_c
@@ -272,6 +319,9 @@ class CFMMEM(nn.Module):
         self.cap, self.tangent = CAPS[cap_mode], tangent
         self.step_mode, self.theta_write = step_mode, theta_write
         self.rand_pad, self.alloc = rand_pad, alloc
+        # F41: bootstrap config (plain attrs; state_dict unchanged, old ckpts load)
+        self.writer_mode, self.alpha = writer_mode, 0.0
+        self.tau0, self.decay_s, self.decay_cap = tau0, decay_s, decay_cap
         self.W_init = nn.Parameter(F.normalize(torch.randn(K, d), dim=-1),
                                    requires_grad=learn_winit)
         self.writer = WriterVelocity(d, ls_init=ls_init, wscale=wscale, use_sa=use_sa,
@@ -279,23 +329,66 @@ class CFMMEM(nn.Module):
         self.reader = ReaderVelocity(d)
         self.register_buffer("s_ema", torch.ones(()))
 
+    def _heur_v(self, W, Z, lock):
+        """F41: parameter-free write velocity. Unit tangent toward z on the locked
+        row, magnitude 8*tmax -> tanh gate ~1 -> full per-substep angle budget."""
+        u = F.normalize(W, dim=-1)
+        z = F.normalize(Z.mean(1), dim=-1).unsqueeze(1)
+        d = z - (z * u).sum(-1, keepdim=True) * u
+        d = d / _tnorm(d)
+        tmax = self.theta_write / self.S_w
+        return d * (8.0 * tmax) * lock.float().unsqueeze(-1)
+
+    def decay_step(self, W, occ, slot_s):
+        """F41: forgetting = geodesic drift toward the anchor, rate 1/tau,
+        tau = tau0*(1 + decay_s*surprise_at_write). Bounded by decay_cap.
+        Unoccupied rows: v=0 -> identity. Frame-ward drift is barrier-friendly."""
+        if self.tau0 <= 0:
+            return W
+        tau = self.tau0 * (1.0 + self.decay_s * slot_s)
+        frac = 1.0 - torch.exp(-1.0 / tau)                      # (B,K), dt = 1 item
+        u = F.normalize(W, dim=-1)
+        a = F.normalize(self.W_init.detach(), dim=-1).unsqueeze(0)
+        d = a - (a * u).sum(-1, keepdim=True) * u
+        d = d / _tnorm(d)
+        v = d * (frac * occ.float()).unsqueeze(-1)
+        return sphere_exp(W, v, self.cap_c, self.decay_cap)
+
     def write(self, W, Z, stats=None, store_out=None, occ=None):
         """F40: when occ (B,K) bool is given, each item is LOCKED to a single
         free slot. Substep 0 chooses among ~occ; substeps 1..S_w-1 stay locked;
-        occ is marked in-place after the item. With occ=None, unchanged."""
+        occ is marked in-place after the item. With occ=None, unchanged.
+        F41: --alloc anchor chooses the slot by cos(z, W_init) (frozen metric);
+        --writer heur replaces the learned velocity with the tangent-to-z
+        heuristic (allocation then always anchor-based); --writer resid uses
+        v = v_heur + alpha * v_learn."""
         tmax = self.theta_write / self.S_w
         B, K = W.shape[0], W.shape[1]
+        wm = getattr(self, "writer_mode", "learn")
+        anchor = getattr(self, "alloc", "attn") == "anchor"
         lock = None
         for s in range(self.S_w):
             t = torch.full((B, 1), s / self.S_w, device=W.device)
             free = None
             if occ is not None:
                 free = lock if lock is not None else (~occ)
-            attns = [] if (store_out is not None or (occ is not None and s == 0)) else None
-            v = self.writer(W, t, Z, attn_out=attns, free=free) / self.S_w
-            if occ is not None and lock is None and attns:
-                k = attns[0].mean(1).squeeze(1).argmax(-1)
-                lock = F.one_hot(k, K).bool()
+            if occ is not None and lock is None and (anchor or wm == "heur"):
+                # F41: parameter-free allocation by frozen geometry vs anchors
+                sim = F.normalize(Z.mean(1), dim=-1) @ F.normalize(self.W_init.detach(), dim=-1).t()
+                sim = sim.masked_fill(occ, float("-inf"))
+                lock = F.one_hot(sim.argmax(-1), K).bool()
+                free = lock
+            attns = None
+            if wm == "heur":
+                v = self._heur_v(W, Z, lock)
+            else:
+                attns = [] if (store_out is not None or (occ is not None and s == 0)) else None
+                v = self.writer(W, t, Z, attn_out=attns, free=free) / self.S_w
+                if occ is not None and lock is None and attns:
+                    k = attns[0].mean(1).mean(1).argmax(-1)     # fix: m_tok-safe
+                    lock = F.one_hot(k, K).bool()
+                if wm == "resid":
+                    v = self.alpha * v + self._heur_v(W, Z, lock)
             u = F.normalize(W, dim=-1)
             vr = (v * u).sum(-1, keepdim=True)
             if stats is not None:
@@ -325,8 +418,11 @@ class CFMMEM(nn.Module):
                     stats["n50"].append(torch.zeros((), device=W.device))
                     stats["n90"].append(torch.zeros((), device=W.device))
                     stats["ggate"].append(torch.zeros((), device=W.device))
-            if store_out is not None and attns:
-                store_out.append(storage_term(W, Z, attns[0]))
+            if store_out is not None:
+                if attns:
+                    store_out.append(storage_term(W, Z, attns[0]))
+                elif wm == "heur" and lock is not None:
+                    store_out.append(storage_term(W, Z, lock.float()[:, None, None, :]))
         if occ is not None and lock is not None:
             occ |= lock
         return W
@@ -405,8 +501,12 @@ def run_episode(model, bt, L, label, grad, memory=True, m_tok=1,
     B, T, d = Z.shape
     early = bool(torch.rand(()).item() < p_early)
     W = model.W_init.unsqueeze(0).expand(B, -1, -1)
-    excl = getattr(model, "alloc", "attn") == "excl"
+    excl = getattr(model, "alloc", "attn") in ("excl", "anchor")
     occ = torch.zeros(B, model.K, dtype=torch.bool, device=Z.device) if excl else None
+    # F41: strength bookkeeping (only when forgetting is on)
+    track = occ is not None and getattr(model, "tau0", 0.0) > 0
+    strength = torch.zeros(B, model.K, device=Z.device) if track else None
+    slot_s = torch.zeros(B, model.K, device=Z.device) if track else None
     raw, disp, last, cbars, stores = [], [], None, [], []
     stats = {"bite": [], "hit": [], "raw": [], "ang": [], "rad": [],
              "n50": [], "n90": [], "ggate": []}
@@ -415,11 +515,26 @@ def run_episode(model, bt, L, label, grad, memory=True, m_tok=1,
             raw.append(model.surprise(W.detach(), Zc[:, t], Z[:, t]))
         if not memory:
             continue
+        if track:
+            full = occ.all(-1)                                # F41: evict weakest when full
+            if bool(full.any()):
+                kmin = strength.argmin(-1)
+                occ[full, kmin[full]] = False
+            occ_prev = occ.clone()
         Zi = Z[:, t:t + 1] if m_tok <= 1 else Zt[:, t]
         win = grad and (t == T - 1 or ((t < L) if early else (t >= T - L)))
         st = [] if (win and want_store) else None
         with torch.set_grad_enabled(win):
             W1 = model.write(W, Zi, stats if win else None, store_out=st, occ=occ)
+            if track:
+                new = occ & ~occ_prev
+                b_t = (model.eps + raw[-1].detach() / model.s_ema.clamp_min(1e-6))
+                slot_s[new] = b_t.unsqueeze(-1).expand(B, model.K)[new]
+                strength[new] = (1.0 + b_t).unsqueeze(-1).expand(B, model.K)[new]
+                W1 = model.decay_step(W1, occ, slot_s)
+                tau = model.tau0 * (1.0 + model.decay_s * slot_s)
+                strength = strength * torch.where(occ, torch.exp(-1.0 / tau),
+                                                  torch.ones_like(strength))
         if win:
             disp.append((W1 - W).norm(dim=-1).mean().detach())
             if cond_where == "write":
@@ -496,7 +611,7 @@ def probe_terms(model, W, bt, w_item, p_teach=0.0, oracle_train="copies", p_sing
     elif p_single >= 1.0:
         Wo = oracle_state(model, z, "single")
     else:
-        us = torch.rand(z.shape[0], 1, 1, device=W.device) < p_single
+        us = torch.rand(z.shape[0], 1, 1, device=z.device) < p_single
         Wo = torch.where(us, oracle_state(model, z, "single"), oracle_state(model, z, "copies"))
     L_or = model.err(Wo, torch.rand_like(t), q, z, x0).mean()
     return L_read, L_or
@@ -651,7 +766,8 @@ def evaluate(model, ep, args, dev, n_batches=8, n_xi=4, m_min=0.1):
     model.eval()
     grid = torch.tensor([.06, .19, .31, .44, .56, .69, .81, .94], device=dev)
     lo, hi = grid <= .25, grid >= .75
-    names = ("mem", "abl", "shuf", "teach")
+    heur_audit = getattr(args, "heur_audit", False) and not args.no_memory
+    names = ("mem", "abl", "shuf", "teach") + (("heur",) if heur_audit else ())
     R = {k: [] for k in ("cos_q", "seg", "delay", "margin", "b", "cl",
                          "absent_cos", "absent_cos0", "attn", "K")}
     for c in names:
@@ -670,6 +786,16 @@ def evaluate(model, ep, args, dev, n_batches=8, n_xi=4, m_min=0.1):
                  "shuf": rep(W.roll(1, 0)), "teach": rep(teacher_state(model, bt["Z"]))}
         x0s = [q + model.sigma * torch.randn_like(q) for _ in range(n_xi)]
         xr = q + model.sigma * torch.randn_like(q)
+        if heur_audit:
+            # F41: floor state for the SAME episode. RNG forked AFTER the main
+            # x0 draws, so the main stream (and CRN pairing with p25) is intact.
+            with torch.random.fork_rng(devices=[dev] if dev == "cuda" else []):
+                wm0, am0 = model.writer_mode, model.alloc
+                model.writer_mode, model.alloc = "heur", "anchor"
+                Wh, _ = run_episode(model, bt, args.L, args.label, grad=False,
+                                    memory=True, m_tok=args.m_tok)
+                model.writer_mode, model.alloc = wm0, am0
+            conds["heur"] = rep(Wh)
 
         def profile(Wc):
             e = torch.zeros(q.shape[0], len(grid), device=dev)
@@ -743,8 +869,10 @@ def report(R, P, tag, db=3, n_boot=2000):
     Kv = int(R["K"][0].item()) if "K" in R and R["K"].numel() else 32
     print(f"\n[{tag}] {cq.numel()} probes (margin >= 0.1) | identity u=q: cos(q,z) = {cq.mean():.3f}")
     print(f"  {'state used at read':<26}{'cos(u,z)':>9}{'cos s=0':>9}{'gain':>8}{'C':>9}{'F':>9}")
-    rows = (("mem", "W (written)"), ("abl", "W_init (no writes)"),
-            ("shuf", "W of other episode"), ("teach", "teacher (perfect slots)"))
+    rows = [("mem", "W (written)"), ("abl", "W_init (no writes)"),
+            ("shuf", "W of other episode"), ("teach", "teacher (perfect slots)")]
+    if "cos_heur" in R:
+        rows.append(("heur", "heur (geometry floor)"))
     for c, nm in rows:
         cz = R["cos_" + c]
         print(f"  {nm:<26}{cz.mean():9.3f}{R['cos0_' + c].mean():9.3f}{(cz - cq).mean():8.3f}"
@@ -760,6 +888,15 @@ def report(R, P, tag, db=3, n_boot=2000):
     h, hl, hh = cluster_ci(R["cos0_teach"], R["cos0_abl"], R["cl"], n_boot)
     stats["headroom"] = h
     print(f"    {'teacher - W_init (HEADROOM)':<26} sigma=0 {h:+.4f} [{hl:+.4f},{hh:+.4f}]")
+    if "cos_heur" in R:
+        # F41: the handoff ratchet. mem - heur > 0 (CI) = learned beats floor.
+        a, al, ah = cluster_ci(R["cos_mem"], R["cos_heur"], R["cl"], n_boot)
+        b, bl, bh = cluster_ci(R["cos0_mem"], R["cos0_heur"], R["cl"], n_boot)
+        stats["floor_gap"] = dict(a=a, lo=al, hi=ah, b=b, blo=bl, bhi=bh)
+        print(f"    {'mem - heur (LEARNED-FLOOR)':<26} sampled {a:+.4f} [{al:+.4f},{ah:+.4f}]   sigma=0 {b:+.4f} [{bl:+.4f},{bh:+.4f}]")
+        b, bl, bh = cluster_ci(R["cos0_heur"], R["cos0_shuf"], R["cl"], n_boot)
+        stats["heur"] = dict(b=b, blo=bl, bhi=bh)
+        print(f"    {'heur - other ep (FLOOR CONTENT)':<26} sigma=0 {b:+.4f} [{bl:+.4f},{bh:+.4f}]")
     if "attn" in R and R["attn"].numel() >= 2:
         a = R["attn"].tolist(); nh = len(a) // 2
         tg, pd = a[:nh], a[nh:]
@@ -815,8 +952,22 @@ def main():
                     help="F36: price only velocity ABOVE tmax (constraint); free movement below the cap")
     ap.add_argument("--lam_rad", type=float, default=0.0,
                     help="F37: penalize squared radial fraction of writer velocity (direction-only)")
-    ap.add_argument("--alloc", choices=["attn", "excl"], default="attn",
-                    help="F40: excl = one item per slot via occupancy mask (removes the collision optimum)")
+    ap.add_argument("--alloc", choices=["attn", "excl", "anchor"], default="attn",
+                    help="F40: excl = one item per slot via occupancy mask; "
+                         "F41: anchor = allocate by cos(z, W_init) (frozen geometry)")
+    ap.add_argument("--writer", choices=["learn", "heur", "resid"], default="learn",
+                    help="F41: heur = parameter-free tangent-to-z write (reader-only training); "
+                         "resid = v_heur + alpha*v_learn with alpha ramp")
+    ap.add_argument("--alpha_steps", type=int, default=2000,
+                    help="F41: resid alpha 0->1 over this many post-warm steps")
+    ap.add_argument("--tau0", type=float, default=0.0,
+                    help="F41: forgetting half-life scale in items (0 = off); drift toward anchor")
+    ap.add_argument("--decay_s", type=float, default=1.0,
+                    help="F41: surprise scaling of half-life: tau = tau0*(1+decay_s*s)")
+    ap.add_argument("--decay_cap", type=float, default=0.05,
+                    help="F41: max forgetting angle (rad) per item")
+    ap.add_argument("--heur_audit", action="store_true",
+                    help="F41: add the anchor+heur floor as a 5th eval state (RNG-forked, CRN-safe)")
     ap.add_argument("--write_head", choices=["transposed", "legacy"], default="transposed")
     ap.add_argument("--ls_init", type=float, default=1.0)
     ap.add_argument("--wscale", type=float, default=1.0)
@@ -874,6 +1025,15 @@ def main():
     assert args.T <= args.K and args.P <= args.T0 <= args.T
     assert args.theta_write > 0 and args.cond_eps > 0 and args.wscale > 0
     assert 0.0 <= args.p_early <= 1.0 and 0.0 <= args.rho_id <= 1.0
+    # F41/F40 guards: exclusion/anchor need the transposed head (legacy ignores
+    # `free` and would silently disable the mask); heur/resid need a locked row.
+    if args.alloc in ("excl", "anchor"):
+        assert args.write_head == "transposed", "--alloc excl/anchor requires --write_head transposed"
+    if args.writer in ("heur", "resid"):
+        assert args.alloc in ("excl", "anchor"), "--writer heur/resid requires --alloc excl or anchor"
+    if args.tau0 > 0:
+        assert args.alloc in ("excl", "anchor"), "--tau0 requires occupancy (--alloc excl or anchor)"
+    assert args.tau0 >= 0 and args.decay_cap > 0 and args.alpha_steps >= 0
     if args.oracle_mode is not None:
         args.oracle_train = args.oracle_eval = args.oracle_mode
     if args.no_memory:
@@ -903,7 +1063,8 @@ def main():
                    zinit=not args.no_zinit, step_mode=args.step_mode,
                    theta_write=args.theta_write, rand_pad=args.rand_pad,
                    write_head=args.write_head, learn_winit=args.learn_winit,
-                   alloc=args.alloc).to(dev)
+                   alloc=args.alloc, writer_mode=args.writer, tau0=args.tau0,
+                   decay_s=args.decay_s, decay_cap=args.decay_cap).to(dev)
     # F35/F37: references DERIVED from the actual initial random frame (no magic numbers).
     with torch.no_grad():
         Wi0 = model.W_init.detach().unsqueeze(0)
@@ -927,6 +1088,7 @@ def main():
     mode = "cue-only (no_memory)" if args.no_memory else f"memory, label={args.label}"
     print(f"{mode} | sigma {args.sigma} | WRITE_HEAD {args.write_head} sa {args.sa} "
           f"bnorm True W_init {'LEARNED' if args.learn_winit else 'FIXED'} alloc {args.alloc} "
+          f"writer {args.writer} tau0 {args.tau0:.1f} heur_audit {args.heur_audit} "
           f"| STEP {args.step_mode} theta_write {args.theta_write:.4f} tmax {tmax:.4f} "
           f"lam_v {args.lam_v} {'relu(ang-tmax)^2' if args.lam_v_hinge else '(ang/tmax)^2'} "
           f"| RAD lam {args.lam_rad} "
@@ -954,6 +1116,8 @@ def main():
                               cond_where=args.cond_where, cond_eps=args.cond_eps,
                               p_early=args.p_early, want_store=want_store)
         warm = step <= args.warm_steps
+        # F41: residual handoff ramp (only used when --writer resid)
+        model.alpha = 0.0 if warm else min(1.0, (step - args.warm_steps) / max(1, args.alpha_steps))
         if warm:
             opt.param_groups[1]["lr"] = 0.0
         else:
@@ -1059,6 +1223,7 @@ def main():
                   f"radf {radf:.3f} bwh {bwh:.4f} bmlp {bmlp:.4f} walign {walign:+.3f} "
                   f"| s_ema {model.s_ema.item():.2f}"
                   + (f" | teach |dW| {float(tn):.3f} gain {float(tg):+.4f} skip {tskip}" if args.lam_teach > 0 else "")
+                  + (f" | alpha {model.alpha:.3f}" if args.writer == "resid" else "")
                   + ("  WARM" if warm else ""))
         if step % args.eval_every == 0 and step != args.steps:
             st = report(evaluate(model, ev, args, dev), args.P, f"eval @ {step}", args.match_db, args.n_boot)
