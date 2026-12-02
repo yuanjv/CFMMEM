@@ -378,6 +378,10 @@ class CFMMEM(nn.Module):
                 sim = sim.masked_fill(occ, float("-inf"))
                 lock = F.one_hot(sim.argmax(-1), K).bool()
                 free = lock
+            elif occ is None and lock is None and wm in ("heur", "resid"):
+                # F41 fix: diagnostic write (no occupancy) still needs a locked row
+                sim = F.normalize(Z.mean(1), dim=-1) @ F.normalize(self.W_init.detach(), dim=-1).t()
+                lock = F.one_hot(sim.argmax(-1), K).bool()
             attns = None
             if wm == "heur":
                 v = self._heur_v(W, Z, lock)
