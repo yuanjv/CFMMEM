@@ -20,7 +20,7 @@ def parse(path):
     r["theta"] = grab(r"theta_write ([\d.]+)", txt)
     r["sigma"] = grab(r"\| sigma ([\d.]+)", txt)
     r["store"] = grab(r"STORE lam ([\d.]+)", txt)
-    m = re.search(r"_s(\d)", path); r["seed"] = int(m.group(1)) if m else 0
+    m = re.search(r"_s(\d)\.log", path); r["seed"] = int(m.group(1)) if m else 0
     i = txt.rfind("[final]")
     fin = txt[i:] if i >= 0 else txt
     r["probes"] = grab(r"(\d+) probes", fin, int)

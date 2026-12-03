@@ -311,7 +311,7 @@ class CFMMEM(nn.Module):
                  tangent=True, ls_init=1.0, wscale=1.0, use_sa=False, zinit=True,
                  step_mode="geodesic", theta_write=0.5, rand_pad=False,
                  write_head="transposed", learn_winit=False, alloc="attn",
-                 writer_mode="learn", tau0=0.0, decay_s=1.0, decay_cap=0.05):
+                 writer_mode="learn", tau0=0.0, decay_s=1.0, decay_cap=0.05, w_abs=1.0):
         super().__init__()
         self.K, self.d, self.S_w, self.S_r = K, d, S_w, S_r
         self.kappa, self.eps, self.sigma, self.cap_c = kappa, eps, sigma, cap_c
@@ -322,6 +322,7 @@ class CFMMEM(nn.Module):
         # F41: bootstrap config (plain attrs; state_dict unchanged, old ckpts load)
         self.writer_mode, self.alpha = writer_mode, 0.0
         self.tau0, self.decay_s, self.decay_cap = tau0, decay_s, decay_cap
+        self.w_abs = w_abs
         self.W_init = nn.Parameter(F.normalize(torch.randn(K, d), dim=-1),
                                    requires_grad=learn_winit)
         self.writer = WriterVelocity(d, ls_init=ls_init, wscale=wscale, use_sa=use_sa,
@@ -567,10 +568,10 @@ def run_episode(model, bt, L, label, grad, memory=True, m_tok=1,
                    cbar=cbar, store=mean(stores), last=last)
 
 # ---------------------------------------------------------------- losses
-def probe_meta(bt, w_item):
+def probe_meta(bt, w_item, w_abs=1.0):
     d = bt["q"].shape[-1]
     q, z, ab = bt["q"].reshape(-1, d), bt["z"].reshape(-1, d), bt["absent"].reshape(-1)
-    w = w_item.gather(1, bt["t_idx"].clamp_min(0)).masked_fill(bt["absent"], 1.0).reshape(-1)
+    w = w_item.gather(1, bt["t_idx"].clamp_min(0)).masked_fill(bt["absent"], w_abs).reshape(-1)
     return q, z, ab, w
 
 def expand_state(W, B, P):
@@ -579,7 +580,7 @@ def expand_state(W, B, P):
 
 def retention_loss(model, W, bt, w_item, x0=None, t=None):
     B, P, _ = bt["q"].shape
-    q, z, ab, w = probe_meta(bt, w_item)
+    q, z, ab, w = probe_meta(bt, w_item, getattr(model, "w_abs", 1.0))
     if x0 is None:
         x0 = q + model.sigma * torch.randn_like(q)
     if t is None:
@@ -588,7 +589,7 @@ def retention_loss(model, W, bt, w_item, x0=None, t=None):
 
 def identifiability_loss(model, W, bt, w_item, rho_id=0.5):
     B, P, _ = bt["q"].shape
-    q, z, ab, w = probe_meta(bt, w_item)
+    q, z, ab, w = probe_meta(bt, w_item, getattr(model, "w_abs", 1.0))
     x0 = q + model.sigma * torch.randn_like(q)
     t = model.sample_t(w, ab).unsqueeze(-1)
     e_own = model.err(expand_state(W, B, P), t, q, z, x0)
@@ -606,7 +607,7 @@ def probe_terms(model, W, bt, w_item, p_teach=0.0, oracle_train="copies", p_sing
         use = torch.rand(W.shape[0], 1, 1, device=W.device) < p_teach
         W = torch.where(use, teacher_state(model, bt["Z"]), W)
     B, P, _ = bt["q"].shape
-    q, z, ab, w = probe_meta(bt, w_item)
+    q, z, ab, w = probe_meta(bt, w_item, getattr(model, "w_abs", 1.0))
     x0 = q + model.sigma * torch.randn_like(q)
     t = model.sample_t(w, ab).unsqueeze(-1)
     L_read = (w * model.err(expand_state(W, B, P), t, q, z, x0)).mean()
@@ -638,7 +639,7 @@ def inner_teacher(model, W0, bt, w_item, P=3, trust=0.3):
     """F38: NORMALIZED GEODESIC DESCENT. Step a fixed angle trust/P in the unit
     tangent descent direction (no eta hyperparameter); gate on relative improvement."""
     W0 = W0.detach()
-    q, z, ab, w = probe_meta(bt, w_item)
+    q, z, ab, w = probe_meta(bt, w_item, getattr(model, "w_abs", 1.0))
     x0 = q + model.sigma * torch.randn_like(q)
     t = model.sample_t(w, ab).unsqueeze(-1)
     rp = list(model.reader.parameters())
@@ -681,7 +682,7 @@ def to_dev(bt, dev):
 @torch.no_grad()
 def reader_readiness(model, bt, w_item):
     B, P, d = bt["q"].shape
-    q, z, ab, w = probe_meta(bt, w_item)
+    q, z, ab, w = probe_meta(bt, w_item, getattr(model, "w_abs", 1.0))
     x0 = q + model.sigma * torch.randn_like(q)
     t = model.sample_t(w, ab).unsqueeze(-1)
     Wi = expand_state(model.W_init.unsqueeze(0).expand(B, -1, -1), B, P)
@@ -828,6 +829,20 @@ def evaluate(model, ep, args, dev, n_batches=8, n_xi=4, m_min=0.1):
     model.train()
     return {k: torch.cat(v) for k, v in R.items()}
 
+def eval_fixed(model, ep, args, dev):
+    """F43: fixed eval probes + read noise, independent of training history.
+    Default off so existing runs stay bit-identical."""
+    if not getattr(args, "fixed_eval", False):
+        return evaluate(model, ep, args, dev)
+    st_py = random.getstate()
+    with torch.random.fork_rng(devices=[dev] if dev == "cuda" else []):
+        random.seed(999); torch.manual_seed(999)
+        ep.rng = random.Random(999); ep.g = torch.Generator().manual_seed(999)
+        try:
+            return evaluate(model, ep, args, dev)
+        finally:
+            random.setstate(st_py)
+
 # ---------------------------------------------------------------- audit helpers
 def cluster_ci(x, y, cl, n_boot=2000, seed=0):
     if x.numel() < 2:
@@ -972,6 +987,10 @@ def main():
                     help="F41: max forgetting angle (rad) per item")
     ap.add_argument("--heur_audit", action="store_true",
                     help="F41: add the anchor+heur floor as a 5th eval state (RNG-forked, CRN-safe)")
+    ap.add_argument("--fixed_eval", action="store_true",
+                    help="F43: identical eval probes/noise at every eval and run")
+    ap.add_argument("--w_abs", type=float, default=1.0,
+                    help="weight on absent probes (stay-on-cue); 1.0 = bit-identical")
     ap.add_argument("--write_head", choices=["transposed", "legacy"], default="transposed")
     ap.add_argument("--ls_init", type=float, default=1.0)
     ap.add_argument("--wscale", type=float, default=1.0)
@@ -1068,7 +1087,7 @@ def main():
                    theta_write=args.theta_write, rand_pad=args.rand_pad,
                    write_head=args.write_head, learn_winit=args.learn_winit,
                    alloc=args.alloc, writer_mode=args.writer, tau0=args.tau0,
-                   decay_s=args.decay_s, decay_cap=args.decay_cap).to(dev)
+                   decay_s=args.decay_s, decay_cap=args.decay_cap, w_abs=args.w_abs).to(dev)
     # F35/F37: references DERIVED from the actual initial random frame (no magic numbers).
     with torch.no_grad():
         Wi0 = model.W_init.detach().unsqueeze(0)
@@ -1230,7 +1249,7 @@ def main():
                   + (f" | alpha {model.alpha:.3f}" if args.writer == "resid" else "")
                   + ("  WARM" if warm else ""))
         if step % args.eval_every == 0 and step != args.steps:
-            st = report(evaluate(model, ev, args, dev), args.P, f"eval @ {step}", args.match_db, args.n_boot)
+            st = report(eval_fixed(model, ev, args, dev), args.P, f"eval @ {step}", args.match_db, args.n_boot)
             if step > args.warm_steps:
                 n_post_eval += 1
             if n_post_eval == 2:                                   # RANK gate, 2nd post-warm eval (settled)
@@ -1248,7 +1267,7 @@ def main():
             if args.save and args.save_all:
                 torch.save({"model": model.state_dict(), "args": vars(args), "step": step},
                            f"{args.save}.{step}")
-    report(evaluate(model, ev, args, dev), args.P, "final", args.match_db, args.n_boot)
+    report(eval_fixed(model, ev, args, dev), args.P, "final", args.match_db, args.n_boot)
     okf = (cbar_ema < cbar_mid) and (rank1_ema < rank1_mid)
     print(f"  [RANK FINAL] cbar_ema {cbar_ema:.1f} < {cbar_mid:.1f} "
           f"and rank1_ema {rank1_ema:.3f} < {rank1_mid:.3f}  ->  {'PASS' if okf else 'FAIL'}")
