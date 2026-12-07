@@ -311,7 +311,7 @@ class CFMMEM(nn.Module):
                  tangent=True, ls_init=1.0, wscale=1.0, use_sa=False, zinit=True,
                  step_mode="geodesic", theta_write=0.5, rand_pad=False,
                  write_head="transposed", learn_winit=False, alloc="attn",
-                 writer_mode="learn", tau0=0.0, decay_s=1.0, decay_cap=0.05, w_abs=1.0):
+                 writer_mode="learn", tau0=0.0, decay_s=1.0, decay_cap=0.05, w_abs=1.0, strength_s=1.0):
         super().__init__()
         self.K, self.d, self.S_w, self.S_r = K, d, S_w, S_r
         self.kappa, self.eps, self.sigma, self.cap_c = kappa, eps, sigma, cap_c
@@ -323,6 +323,7 @@ class CFMMEM(nn.Module):
         self.writer_mode, self.alpha = writer_mode, 0.0
         self.tau0, self.decay_s, self.decay_cap = tau0, decay_s, decay_cap
         self.w_abs = w_abs
+        self.strength_s = strength_s
         self.W_init = nn.Parameter(F.normalize(torch.randn(K, d), dim=-1),
                                    requires_grad=learn_winit)
         self.writer = WriterVelocity(d, ls_init=ls_init, wscale=wscale, use_sa=use_sa,
@@ -432,6 +433,22 @@ class CFMMEM(nn.Module):
             occ |= lock
         return W
 
+    def x0_of(self, q, sigma=None):
+        """F44: read-start noise. ambient = q + s*xi (legacy; ||s*xi|| ~ s*sqrt(d)).
+        unit = normalize(q + s*xi). geodesic = angle s*sqrt(d) on the sphere.
+        ALWAYS draws xi so the RNG stream is unchanged at s=0 (CRN-safe)."""
+        s = self.sigma if sigma is None else sigma
+        mode = getattr(self, "x0_mode", "ambient")
+        xi = torch.randn_like(q)
+        if mode == "unit":
+            return F.normalize(q + s * xi, dim=-1)
+        if mode == "geodesic":
+            u = F.normalize(q, dim=-1)
+            xt = xi - (xi * u).sum(-1, keepdim=True) * u
+            th = math.atan(s * (q.shape[-1] ** 0.5))   # angle-matched to ambient
+            return math.cos(th) * u + math.sin(th) * F.normalize(xt, dim=-1)
+        return q + s * xi
+
     def err(self, W, t, q, z, x0):
         xt = (1 - t) * x0 + t * z
         return ((self.reader(xt, t, q, W) - (z - x0)) ** 2).sum(-1)
@@ -440,7 +457,7 @@ class CFMMEM(nn.Module):
     def read(self, W, q, sigma=None, x0=None):
         if x0 is None:
             s0 = self.sigma if sigma is None else sigma
-            x0 = q + s0 * torch.randn_like(q)
+            x0 = self.x0_of(q, s0)
         x = x0.clone()
         for s in range(self.S_r):
             t = torch.full((q.shape[0], 1), s / self.S_r, device=q.device)
@@ -454,7 +471,7 @@ class CFMMEM(nn.Module):
 
     @torch.no_grad()
     def surprise(self, W_pre, zc, z):
-        x0 = zc + self.sigma * torch.randn_like(zc)
+        x0 = self.x0_of(zc)
         e = 0
         for t in (0.125, 0.375, 0.625, 0.875):
             e = e + self.err(W_pre, torch.full((z.shape[0], 1), t, device=z.device), zc, z, x0)
@@ -486,7 +503,8 @@ def _padding(model, B, n, d, dev):
 
 def teacher_state(model, Z):
     B, T, d = Z.shape
-    assert T <= model.K
+    if T > model.K:                       # F42: best possible K-slot state = last K items
+        Z, T = Z[:, -model.K:], model.K
     pad = _padding(model, B, model.K - T, d, Z.device)
     return Z if pad is None else torch.cat([Z, pad], 1)
 
@@ -512,6 +530,7 @@ def run_episode(model, bt, L, label, grad, memory=True, m_tok=1,
     track = occ is not None and getattr(model, "tau0", 0.0) > 0
     strength = torch.zeros(B, model.K, device=Z.device) if track else None
     slot_s = torch.zeros(B, model.K, device=Z.device) if track else None
+    owner = torch.full((B, model.K), -1, dtype=torch.long, device=Z.device) if track else None
     raw, disp, last, cbars, stores = [], [], None, [], []
     stats = {"bite": [], "hit": [], "raw": [], "ang": [], "rad": [],
              "n50": [], "n90": [], "ggate": []}
@@ -525,6 +544,7 @@ def run_episode(model, bt, L, label, grad, memory=True, m_tok=1,
             if bool(full.any()):
                 kmin = strength.argmin(-1)
                 occ[full, kmin[full]] = False
+                owner[full, kmin[full]] = -1          # F42: evicted item loses residency
             occ_prev = occ.clone()
         Zi = Z[:, t:t + 1] if m_tok <= 1 else Zt[:, t]
         win = grad and (t == T - 1 or ((t < L) if early else (t >= T - L)))
@@ -533,9 +553,10 @@ def run_episode(model, bt, L, label, grad, memory=True, m_tok=1,
             W1 = model.write(W, Zi, stats if win else None, store_out=st, occ=occ)
             if track:
                 new = occ & ~occ_prev
+                owner[torch.arange(B, device=Z.device), new.float().argmax(-1)] = t
                 b_t = (model.eps + raw[-1].detach() / model.s_ema.clamp_min(1e-6))
                 slot_s[new] = b_t.unsqueeze(-1).expand(B, model.K)[new]
-                strength[new] = (1.0 + b_t).unsqueeze(-1).expand(B, model.K)[new]
+                strength[new] = (1.0 + model.strength_s * b_t).unsqueeze(-1).expand(B, model.K)[new]
                 W1 = model.decay_step(W1, occ, slot_s)
                 tau = model.tau0 * (1.0 + model.decay_s * slot_s)
                 strength = strength * torch.where(occ, torch.exp(-1.0 / tau),
@@ -558,6 +579,11 @@ def run_episode(model, bt, L, label, grad, memory=True, m_tok=1,
         cbar = cond_barrier(W, cond_eps)
     else:
         cbar = torch.zeros((), device=Z.device)
+    if track:                                             # F42: item still resident?
+        valid = owner >= 0
+        resident = (F.one_hot(owner.clamp_min(0), T).bool() & valid.unsqueeze(-1)).any(1)
+    else:
+        resident = None
     nrows = occ.float().sum(-1).mean() if occ is not None else torch.zeros((), device=Z.device)
     mean = lambda xs: torch.stack(xs).mean() if xs else torch.zeros((), device=Z.device)
     return W, dict(w=w, b=b, disp=mean(disp), bite=mean(stats["bite"]),
@@ -565,7 +591,7 @@ def run_episode(model, bt, L, label, grad, memory=True, m_tok=1,
                    ang=mean(stats["ang"]), rad=mean(stats["rad"]),
                    n50=mean(stats["n50"]), n90=mean(stats["n90"]),
                    ggate=mean(stats["ggate"]), nrows=nrows,
-                   cbar=cbar, store=mean(stores), last=last)
+                   cbar=cbar, store=mean(stores), last=last, resident=resident)
 
 # ---------------------------------------------------------------- losses
 def probe_meta(bt, w_item, w_abs=1.0):
@@ -582,7 +608,7 @@ def retention_loss(model, W, bt, w_item, x0=None, t=None):
     B, P, _ = bt["q"].shape
     q, z, ab, w = probe_meta(bt, w_item, getattr(model, "w_abs", 1.0))
     if x0 is None:
-        x0 = q + model.sigma * torch.randn_like(q)
+        x0 = model.x0_of(q)
     if t is None:
         t = model.sample_t(w, ab).unsqueeze(-1)
     return (w * model.err(expand_state(W, B, P), t, q, z, x0)).mean()
@@ -590,7 +616,7 @@ def retention_loss(model, W, bt, w_item, x0=None, t=None):
 def identifiability_loss(model, W, bt, w_item, rho_id=0.5):
     B, P, _ = bt["q"].shape
     q, z, ab, w = probe_meta(bt, w_item, getattr(model, "w_abs", 1.0))
-    x0 = q + model.sigma * torch.randn_like(q)
+    x0 = model.x0_of(q)
     t = model.sample_t(w, ab).unsqueeze(-1)
     e_own = model.err(expand_state(W, B, P), t, q, z, x0)
     e_swap = model.err(expand_state(W.roll(1, 0), B, P), t, q, z, x0).detach()
@@ -608,7 +634,7 @@ def probe_terms(model, W, bt, w_item, p_teach=0.0, oracle_train="copies", p_sing
         W = torch.where(use, teacher_state(model, bt["Z"]), W)
     B, P, _ = bt["q"].shape
     q, z, ab, w = probe_meta(bt, w_item, getattr(model, "w_abs", 1.0))
-    x0 = q + model.sigma * torch.randn_like(q)
+    x0 = model.x0_of(q)
     t = model.sample_t(w, ab).unsqueeze(-1)
     L_read = (w * model.err(expand_state(W, B, P), t, q, z, x0)).mean()
     if oracle_train == "single" or p_single <= 0.0:
@@ -625,7 +651,7 @@ def scaffold_loss(model, W, bt, n):
     B, T, d = bt["Z"].shape
     n = min(n, T)
     q, z = bt["Zc"][:, -n:].reshape(-1, d), bt["Z"][:, -n:].reshape(-1, d)
-    x0 = q + model.sigma * torch.randn_like(q)
+    x0 = model.x0_of(q)
     t = torch.rand(B * n, 1, device=W.device)
     return model.err(expand_state(W, B, n), t, q, z, x0).mean()
 
@@ -640,7 +666,7 @@ def inner_teacher(model, W0, bt, w_item, P=3, trust=0.3):
     tangent descent direction (no eta hyperparameter); gate on relative improvement."""
     W0 = W0.detach()
     q, z, ab, w = probe_meta(bt, w_item, getattr(model, "w_abs", 1.0))
-    x0 = q + model.sigma * torch.randn_like(q)
+    x0 = model.x0_of(q)
     t = model.sample_t(w, ab).unsqueeze(-1)
     rp = list(model.reader.parameters())
     req = [p.requires_grad for p in rp]
@@ -683,7 +709,7 @@ def to_dev(bt, dev):
 def reader_readiness(model, bt, w_item):
     B, P, d = bt["q"].shape
     q, z, ab, w = probe_meta(bt, w_item, getattr(model, "w_abs", 1.0))
-    x0 = q + model.sigma * torch.randn_like(q)
+    x0 = model.x0_of(q)
     t = model.sample_t(w, ab).unsqueeze(-1)
     Wi = expand_state(model.W_init.unsqueeze(0).expand(B, -1, -1), B, P)
     Wt = expand_state(teacher_state(model, bt["Z"]), B, P)
@@ -749,11 +775,11 @@ def attn_probe(model, bt, dev, grid=(0.15, 0.50, 0.85)):
     Tc = bt["Z"].shape[1]
     Wp = expand_state(teacher_state(model, bt["Z"]), B, P)
     q, z = bt["q"].reshape(-1, d), bt["z"].reshape(-1, d)
-    ti = bt["t_idx"].reshape(-1)
+    ti = bt["t_idx"].reshape(-1) - max(0, Tc - Wp.shape[1])   # F42: teacher = last K
     keep = ti >= 0
     if keep.sum() == 0:
         return torch.full((2 * len(grid),), float("nan"), device=dev)
-    x0 = q + model.sigma * torch.randn_like(q)
+    x0 = model.x0_of(q)
     tgt_out, pad_out = [], []
     for tv in grid:
         t = torch.full((q.shape[0], 1), tv, device=dev)
@@ -762,7 +788,7 @@ def attn_probe(model, bt, dev, grid=(0.15, 0.50, 0.85)):
         mass = aw.mean(1).squeeze(1)
         tgt = mass.gather(1, ti.clamp_min(0).unsqueeze(1)).squeeze(1)
         tgt_out.append(tgt[keep].mean())
-        pad_out.append(mass[:, Tc:].sum(1)[keep].mean())
+        pad_out.append(mass[:, min(Tc, Wp.shape[1]):].sum(1)[keep].mean())
     return torch.stack(tgt_out + pad_out)
 
 # ---------------------------------------------------------------- evaluation
@@ -789,8 +815,8 @@ def evaluate(model, ep, args, dev, n_batches=8, n_xi=4, m_min=0.1):
         keep = mar >= m_min
         conds = {"mem": rep(W), "abl": rep(model.W_init.unsqueeze(0).expand(B, -1, -1)),
                  "shuf": rep(W.roll(1, 0)), "teach": rep(teacher_state(model, bt["Z"]))}
-        x0s = [q + model.sigma * torch.randn_like(q) for _ in range(n_xi)]
-        xr = q + model.sigma * torch.randn_like(q)
+        x0s = [model.x0_of(q) for _ in range(n_xi)]
+        xr = model.x0_of(q)
         if heur_audit:
             # F41: floor state for the SAME episode. RNG forked AFTER the main
             # x0 draws, so the main stream (and CRN pairing with p25) is intact.
@@ -824,6 +850,8 @@ def evaluate(model, ep, args, dev, n_batches=8, n_xi=4, m_min=0.1):
         R["margin"].append(mar[keep])
         R["cl"].append(bt["home"].unsqueeze(1).expand(B, P).reshape(-1)[keep])
         R["b"].append(info["b"].gather(1, bt["t_idx"].clamp_min(0)).reshape(-1)[keep])
+        R.setdefault("w", []).append(info["w"].gather(1, bt["t_idx"].clamp_min(0)).reshape(-1)[keep])
+        R.setdefault("cos_x0", []).append((F.normalize(xr, dim=-1) * z).sum(-1)[keep])
     R["attn"].append(attn_probe(model, bt, dev))
     R["K"].append(torch.tensor([float(args.K)], device=dev))
     model.train()
@@ -932,6 +960,24 @@ def report(R, P, tag, db=3, n_boot=2000):
     for c in ("mem", "abl", "teach"):
         g = [(R["cos_" + c] - cq)[R["seg"] == k].mean().item() for k in range(P)]
         print(f"  gain by delay (long->short), {c}: " + " ".join(f"{x:6.3f}" for x in g))
+    if R.get("cos_x0") is not None and R["cos_x0"].numel():
+        cx = R["cos_x0"]
+        print(f"  read START cos(x0,z) = {cx.mean():.3f} (clean cue {cq.mean():.3f}) | "
+              f"gain over START: mem {(R['cos_mem'] - cx).mean():+.3f}")
+    if R.get("w") is not None and R["w"].numel():
+        wq = torch.quantile(R["w"], torch.tensor([.2, .4, .6, .8], device=R["w"].device))
+        wb = torch.bucketize(R["w"], wq)
+        print("  importance quintile (low->high): cos | std | frac>0.9 | gap vs TEACH mean/std | kappa h=0.1")
+        for k in range(5):
+            m = wb == k
+            if int(m.sum()) < 5:
+                continue
+            c = R["cos_mem"][m]; e = 1.0 - c
+            kap = torch.exp(-e.pow(2) / 0.02).mean()
+            g = c - R["cos_teach"][m]
+            print(f"    q{k+1}: {c.mean():.3f} | {c.std():.3f} | "
+                  f"{(c > 0.9).float().mean():.3f} | {g.mean():+.3f}/{g.std():.3f} | "
+                  f"{kap:.3f}  (n={int(m.sum())})")
     if R["absent_cos"].numel():
         a, a0 = R["absent_cos"].mean().item(), R["absent_cos0"].mean().item()
         print(f"  absent probes: cos(u,q) sample {a:.3f} | sigma=0 {a0:.3f}   gate (>= 0.95): {'PASS' if a >= 0.95 else 'not yet'}")
@@ -956,6 +1002,12 @@ def main():
     ap.add_argument("--S_w", type=int, default=3)
     ap.add_argument("--S_r", type=int, default=6)
     ap.add_argument("--kappa", type=float, default=2.0)
+    ap.add_argument("--p_uniform", type=float, default=0.2,
+                    help="F44: prob of uniform t. 1.0 decouples importance from t-coverage")
+    ap.add_argument("--x0_mode", choices=["ambient","unit","geodesic"], default="ambient",
+                    help="F44: read-start noise geometry (ambient is legacy)")
+    ap.add_argument("--tau_r", type=float, default=10.0,
+                    help="delay-kernel scale in items; scale with T to deconfound recency")
     ap.add_argument("--sigma", type=float, default=0.05)
     ap.add_argument("--sigma_cue", type=float, default=0.0)
     ap.add_argument("--lr", type=float, default=3e-4)
@@ -989,6 +1041,8 @@ def main():
                     help="F41: add the anchor+heur floor as a 5th eval state (RNG-forked, CRN-safe)")
     ap.add_argument("--fixed_eval", action="store_true",
                     help="F43: identical eval probes/noise at every eval and run")
+    ap.add_argument("--strength_s", type=float, default=1.0,
+                    help="F42: surprise weight in initial eviction strength; 0 = pure LRU")
     ap.add_argument("--w_abs", type=float, default=1.0,
                     help="weight on absent probes (stay-on-cue); 1.0 = bit-identical")
     ap.add_argument("--write_head", choices=["transposed", "legacy"], default="transposed")
@@ -1045,7 +1099,9 @@ def main():
     ap.add_argument("--load", default="")
     ap.add_argument("--seed", type=int, default=0)
     args = ap.parse_args()
-    assert args.T <= args.K and args.P <= args.T0 <= args.T
+    assert args.P <= args.T0 <= args.T
+    assert args.T <= args.K or (args.tau0 > 0 and args.alloc in ("excl", "anchor")), \
+        "T>K requires eviction: --tau0>0 and --alloc excl/anchor"
     assert args.theta_write > 0 and args.cond_eps > 0 and args.wscale > 0
     assert 0.0 <= args.p_early <= 1.0 and 0.0 <= args.rho_id <= 1.0
     # F41/F40 guards: exclusion/anchor need the transposed head (legacy ignores
@@ -1080,14 +1136,14 @@ def main():
     tr.books, tr.big = [b for b in tr.books if b not in held], [b for b in tr.big if b not in held]
     assert tr.big and ev.big
 
-    model = CFMMEM(K=args.K, S_w=args.S_w, S_r=args.S_r, kappa=args.kappa, sigma=args.sigma,
+    model = CFMMEM(K=args.K, S_w=args.S_w, S_r=args.S_r, kappa=args.kappa, sigma=args.sigma, tau_r=args.tau_r,
                    cap_c=args.cap_c, cap_mode=args.cap_mode, tangent=not args.no_tangent,
                    ls_init=args.ls_init, wscale=args.wscale, use_sa=args.sa,
                    zinit=not args.no_zinit, step_mode=args.step_mode,
                    theta_write=args.theta_write, rand_pad=args.rand_pad,
                    write_head=args.write_head, learn_winit=args.learn_winit,
                    alloc=args.alloc, writer_mode=args.writer, tau0=args.tau0,
-                   decay_s=args.decay_s, decay_cap=args.decay_cap, w_abs=args.w_abs).to(dev)
+                   decay_s=args.decay_s, decay_cap=args.decay_cap, w_abs=args.w_abs, strength_s=args.strength_s).to(dev)
     # F35/F37: references DERIVED from the actual initial random frame (no magic numbers).
     with torch.no_grad():
         Wi0 = model.W_init.detach().unsqueeze(0)
@@ -1126,6 +1182,8 @@ def main():
           f"over {args.teach_steps} | cbar_mid {cbar_mid:.1f} rank1_mid {rank1_mid:.3f} "
           f"| device {dev} | train books {len(tr.books)}, eval books {len(ev.books)}")
 
+    model.x0_mode = args.x0_mode
+    model.p_uniform = args.p_uniform
     cbar_ema = cbar_ref
     rank1_ema = rank1_ref
     n_post_eval = 0
@@ -1138,6 +1196,13 @@ def main():
                               memory=not args.no_memory, m_tok=args.m_tok,
                               cond_where=args.cond_where, cond_eps=args.cond_eps,
                               p_early=args.p_early, want_store=want_store)
+        btr = bt                                              # F42: training probe set
+        if info.get("resident") is not None:
+            ti = bt["t_idx"]
+            evic = (ti >= 0) & ~info["resident"].gather(1, ti.clamp_min(0))
+            btr = dict(bt)
+            btr["z"] = torch.where(evic.unsqueeze(-1), bt["q"], bt["z"])
+            btr["absent"] = bt["absent"] | evic
         warm = step <= args.warm_steps
         # F41: residual handoff ramp (only used when --writer resid)
         model.alpha = 0.0 if warm else min(1.0, (step - args.warm_steps) / max(1, args.alpha_steps))
@@ -1156,14 +1221,14 @@ def main():
         p_single = 0.0
         if args.oracle_anneal > 0 and args.oracle_train == "copies":
             p_single = min(1.0, max(0.0, (step - args.warm_steps) / args.oracle_anneal))
-        L_read, L_or = probe_terms(model, W, bt, info["w"], p_t,
+        L_read, L_or = probe_terms(model, W, btr, info["w"], p_t,
                                    oracle_train=args.oracle_train, p_single=p_single)
         L_cap = (W.norm(dim=-1) - 1).clamp_min(0).pow(2).sum(-1).mean()
         lam_s = 0.0 if warm else args.lam_scaf * max(0.0, 1.0 - (step - args.warm_steps) / max(1, args.scaf_steps))
         L_sc = scaffold_loss(model, W, bt, args.n_scaf) if lam_s > 0 else torch.zeros((), device=dev)
         zero = torch.zeros((), device=dev)
         if args.lam_id > 0 and not warm:
-            L_id, idg = identifiability_loss(model, W, bt, info["w"], args.rho_id)
+            L_id, idg = identifiability_loss(model, W, btr, info["w"], args.rho_id)
         else:
             L_id, idg = zero, zero
         L_st = info["store"] if want_store else zero
@@ -1187,7 +1252,7 @@ def main():
             loss = loss + args.lam_str * reflow_loss(model, info["last"])
         tn = torch.zeros((), device=dev); tg = torch.zeros((), device=dev); tskip = 0
         if args.lam_teach > 0 and not warm and step >= args.teach_start and info["last"] is not None:
-            Wstar, tn, tg = inner_teacher(model, info["last"][0], bt, info["w"], args.teach_P, args.teach_trust)
+            Wstar, tn, tg = inner_teacher(model, info["last"][0], btr, info["w"], args.teach_P, args.teach_trust)
             if float(tg) >= args.teach_gain:
                 loss = loss + args.lam_teach * teach_loss(model, info["last"], Wstar)
             else:
@@ -1247,6 +1312,7 @@ def main():
                   f"| s_ema {model.s_ema.item():.2f}"
                   + (f" | teach |dW| {float(tn):.3f} gain {float(tg):+.4f} skip {tskip}" if args.lam_teach > 0 else "")
                   + (f" | alpha {model.alpha:.3f}" if args.writer == "resid" else "")
+                  + (f" | res {float(info['resident'].float().mean()):.3f}" if info.get("resident") is not None else "")
                   + ("  WARM" if warm else ""))
         if step % args.eval_every == 0 and step != args.steps:
             st = report(eval_fixed(model, ev, args, dev), args.P, f"eval @ {step}", args.match_db, args.n_boot)
