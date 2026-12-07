@@ -338,7 +338,7 @@ class CFMMEM(nn.Module):
         z = F.normalize(Z.mean(1), dim=-1).unsqueeze(1)
         d = z - (z * u).sum(-1, keepdim=True) * u
         d = d / _tnorm(d)
-        tmax = self.theta_write / self.S_w
+        tmax = self.theta_write * getattr(self, "_tscale", 1.0) / self.S_w
         return d * (8.0 * tmax) * lock.float().unsqueeze(-1)
 
     def decay_step(self, W, occ, slot_s):
@@ -364,7 +364,7 @@ class CFMMEM(nn.Module):
         --writer heur replaces the learned velocity with the tangent-to-z
         heuristic (allocation then always anchor-based); --writer resid uses
         v = v_heur + alpha * v_learn."""
-        tmax = self.theta_write / self.S_w
+        tmax = self.theta_write * getattr(self, "_tscale", 1.0) / self.S_w
         B, K = W.shape[0], W.shape[1]
         wm = getattr(self, "writer_mode", "learn")
         anchor = getattr(self, "alloc", "attn") == "anchor"
@@ -532,11 +532,21 @@ def run_episode(model, bt, L, label, grad, memory=True, m_tok=1,
     slot_s = torch.zeros(B, model.K, device=Z.device) if track else None
     owner = torch.full((B, model.K), -1, dtype=torch.long, device=Z.device) if track else None
     raw, disp, last, cbars, stores = [], [], None, [], []
+    _tsc = []
     stats = {"bite": [], "hit": [], "raw": [], "ang": [], "rad": [],
              "n50": [], "n90": [], "ggate": []}
     for t in range(T):
         with torch.no_grad():
-            raw.append(model.surprise(W.detach(), Zc[:, t], Z[:, t]))
+            if getattr(model, "surprise_src", "reader") == "novelty":
+                if t == 0:
+                    raw.append(torch.ones(B, device=Z.device))
+                else:
+                    pv = F.normalize(Z[:, :t], dim=-1)
+                    cc = (pv * F.normalize(Z[:, t:t+1], dim=-1)).sum(-1).max(-1).values
+                    torch.randn_like(Zc[:, t])  # match reader-surprise RNG consumption
+                    raw.append((1.0 - cc).clamp_min(0.0))
+            else:
+                raw.append(model.surprise(W.detach(), Zc[:, t], Z[:, t]))
         if not memory:
             continue
         if track:
@@ -550,7 +560,28 @@ def run_episode(model, bt, L, label, grad, memory=True, m_tok=1,
         win = grad and (t == T - 1 or ((t < L) if early else (t >= T - L)))
         st = [] if (win and want_store) else None
         with torch.set_grad_enabled(win):
+            g = getattr(model, "theta_grade", 0.0)
+            if g > 0:
+                with torch.no_grad():
+                    b_t = model.eps + raw[-1] / model.s_ema.clamp_min(1e-6)
+                    rho = model.eps + math.exp(-(T - 1 - t) / model.tau_r)
+                    a_t = (b_t * rho).clamp(max=model.w_max) / model.w_max
+                    if getattr(model, "grade_center", False):
+                        if not hasattr(model, "a_ema"):
+                            model.register_buffer("a_ema", torch.tensor(0.3, device=Z.device))
+                        if model.training:
+                            model.a_ema.mul_(0.99).add_(0.01 * a_t.mean())
+                        c = model.a_ema.clamp_min(0.05)
+                        _ts = (1.0 + g * (a_t - c) / c).clamp(0.4, 1.5)
+                        if getattr(model, "grade_norm", False):
+                            _ts = _ts / _ts.mean().clamp_min(1e-6)
+                        model._tscale = _ts[:, None, None]
+                    else:
+                        model._tscale = (1.0 + g * (2.0 * a_t - 1.0)).clamp(0.4, 1.5)[:, None, None]
+            if g > 0:
+                _tsc.append(float(model._tscale.mean()))
             W1 = model.write(W, Zi, stats if win else None, store_out=st, occ=occ)
+            model._tscale = 1.0
             if track:
                 new = occ & ~occ_prev
                 owner[torch.arange(B, device=Z.device), new.float().argmax(-1)] = t
@@ -584,6 +615,8 @@ def run_episode(model, bt, L, label, grad, memory=True, m_tok=1,
         resident = (F.one_hot(owner.clamp_min(0), T).bool() & valid.unsqueeze(-1)).any(1)
     else:
         resident = None
+    if _tsc and not grad:
+        print(f"  [grade] mean_tscale {sum(_tsc)/len(_tsc):.3f} (1.0 = budget-neutral)")
     nrows = occ.float().sum(-1).mean() if occ is not None else torch.zeros((), device=Z.device)
     mean = lambda xs: torch.stack(xs).mean() if xs else torch.zeros((), device=Z.device)
     return W, dict(w=w, b=b, disp=mean(disp), bite=mean(stats["bite"]),
@@ -1002,6 +1035,14 @@ def main():
     ap.add_argument("--S_w", type=int, default=3)
     ap.add_argument("--S_r", type=int, default=6)
     ap.add_argument("--kappa", type=float, default=2.0)
+    ap.add_argument("--grade_norm", action="store_true",
+                    help="renormalize tscale to batch mean 1 -> exact budget neutrality")
+    ap.add_argument("--grade_center", action="store_true",
+                    help="center grading on an EMA of importance -> mean_tscale ~ 1 (budget-neutral)")
+    ap.add_argument("--theta_grade", type=float, default=0.0,
+                    help="D1: grade per-item write angle by importance; 0 = uniform (bit-identical)")
+    ap.add_argument("--surprise_src", choices=["reader","novelty"], default="reader",
+                    help="D2: novelty = 1 - max cos to prior items (reader-independent)")
     ap.add_argument("--p_uniform", type=float, default=0.2,
                     help="F44: prob of uniform t. 1.0 decouples importance from t-coverage")
     ap.add_argument("--x0_mode", choices=["ambient","unit","geodesic"], default="ambient",
@@ -1182,6 +1223,10 @@ def main():
           f"over {args.teach_steps} | cbar_mid {cbar_mid:.1f} rank1_mid {rank1_mid:.3f} "
           f"| device {dev} | train books {len(tr.books)}, eval books {len(ev.books)}")
 
+    model.theta_grade = args.theta_grade
+    model.grade_center = args.grade_center
+    model.grade_norm = args.grade_norm
+    model.surprise_src = args.surprise_src
     model.x0_mode = args.x0_mode
     model.p_uniform = args.p_uniform
     cbar_ema = cbar_ref

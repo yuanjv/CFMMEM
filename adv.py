@@ -44,11 +44,17 @@ def main():
     ap.add_argument("--lr", type=float, default=1e-5); ap.add_argument("--lr_d", type=float, default=1e-4)
     ap.add_argument("--adv_start", type=int, default=500); ap.add_argument("--eval_every", type=int, default=250)
     ap.add_argument("--theta_write", type=float, default=1.0); ap.add_argument("--seed", type=int, default=0)
+    ap.add_argument("--theta_grade", type=float, default=0.0)
+    ap.add_argument("--grade_center", action="store_true")
+    ap.add_argument("--grade_norm", action="store_true")
+    ap.add_argument("--surprise_src", choices=["reader","novelty"], default="reader")
     ap.add_argument("--save", default="ck_adv.pt"); a = ap.parse_args()
     dev = "cuda" if torch.cuda.is_available() else "cpu"; torch.manual_seed(a.seed)
     m = M.CFMMEM(K=a.K, S_r=6, theta_write=a.theta_write, alloc="anchor",
                  writer_mode="heur", p_uniform=1.0).to(dev)
     m.load_state_dict(torch.load(a.load, map_location=dev, weights_only=False)["model"], strict=False)
+    m.theta_grade = a.theta_grade; m.grade_center = a.grade_center
+    m.grade_norm = a.grade_norm; m.surprise_src = a.surprise_src
     teach = copy.deepcopy(m).eval()
     for p in teach.parameters(): p.requires_grad_(False)
     D = Disc(m.d).to(dev)
