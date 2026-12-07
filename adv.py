@@ -82,6 +82,12 @@ def main():
         e = 1-(u*z).sum(-1)
         L_cor = (1-torch.exp(-e.pow(2)/(2*h.pow(2)))).mean()
         L_adv = (-D(u,q)*(0.2+imp)).mean()
+        if step % a.eval_every == 0 or step == a.steps:
+            gf = torch.autograd.grad(a.lam_fm*L_fm, m.reader.parameters(), retain_graph=True, allow_unused=True)
+            ga = torch.autograd.grad(lam_adv*L_adv, m.reader.parameters(), retain_graph=True, allow_unused=True)
+            nfm = sum((g**2).sum() for g in gf if g is not None).sqrt().item()
+            nad = sum((g**2).sum() for g in ga if g is not None).sqrt().item()
+            print(f"  gnorm fm {nfm:.3e} adv {nad:.3e} ratio {nad/max(nfm,1e-12):.3e}", flush=True)
         (a.lam_fm*L_fm + a.lam_dist*L_dist + a.lam_cor*L_cor + lam_adv*L_adv).backward()
         torch.nn.utils.clip_grad_norm_(m.reader.parameters(),1.0); og.step()
         if step % a.eval_every == 0 or step == a.steps:
