@@ -824,6 +824,16 @@ def attn_probe(model, bt, dev, grid=(0.15, 0.50, 0.85)):
         pad_out.append(mass[:, min(Tc, Wp.shape[1]):].sum(1)[keep].mean())
     return torch.stack(tgt_out + pad_out)
 
+def teacher_state_sel(model, Z, w=None, mode="recent"):
+    """F45: at T>K, 'recent' keeps the last K (a recency POLICY);
+    'importance' keeps the top-K by importance (offline ORACLE ceiling).
+    T<=K is unchanged either way."""
+    B, T, d = Z.shape
+    if T <= model.K or mode != "importance" or w is None:
+        return teacher_state(model, Z)
+    idx = w.topk(model.K, dim=1).indices.sort(dim=1).values
+    return torch.gather(Z, 1, idx.unsqueeze(-1).expand(-1, -1, d))
+
 # ---------------------------------------------------------------- evaluation
 @torch.no_grad()
 def evaluate(model, ep, args, dev, n_batches=8, n_xi=4, m_min=0.1):
@@ -847,7 +857,7 @@ def evaluate(model, ep, args, dev, n_batches=8, n_xi=4, m_min=0.1):
         mar = bt["margin"].reshape(-1)
         keep = mar >= m_min
         conds = {"mem": rep(W), "abl": rep(model.W_init.unsqueeze(0).expand(B, -1, -1)),
-                 "shuf": rep(W.roll(1, 0)), "teach": rep(teacher_state(model, bt["Z"]))}
+                 "shuf": rep(W.roll(1, 0)), "teach": rep(teacher_state_sel(model, bt["Z"], info["w"], getattr(args, "teacher_sel", "recent")))}
         x0s = [model.x0_of(q) for _ in range(n_xi)]
         xr = model.x0_of(q)
         if heur_audit:
@@ -1080,6 +1090,8 @@ def main():
                     help="F41: max forgetting angle (rad) per item")
     ap.add_argument("--heur_audit", action="store_true",
                     help="F41: add the anchor+heur floor as a 5th eval state (RNG-forked, CRN-safe)")
+    ap.add_argument("--teacher_sel", choices=["recent","importance"], default="recent",
+                    help="F45: T>K teacher = recency policy (recent) or offline oracle (importance)")
     ap.add_argument("--fixed_eval", action="store_true",
                     help="F43: identical eval probes/noise at every eval and run")
     ap.add_argument("--strength_s", type=float, default=1.0,
