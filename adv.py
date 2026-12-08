@@ -40,6 +40,10 @@ def main():
     ap.add_argument("--T", type=int, default=20); ap.add_argument("--K", type=int, default=32)
     ap.add_argument("--lam_fm", type=float, default=1.0); ap.add_argument("--lam_dist", type=float, default=1.0)
     ap.add_argument("--lam_cor", type=float, default=0.5); ap.add_argument("--lam_adv", type=float, default=0.0)
+    ap.add_argument("--tau0", type=float, default=0.0)
+    ap.add_argument("--decay_s", type=float, default=1.0)
+    ap.add_argument("--cor_flat", action="store_true",
+                    help="uniform correntropy bandwidth (no importance banding)")
     ap.add_argument("--h0", type=float, default=0.15); ap.add_argument("--r1_gamma", type=float, default=1.0)
     ap.add_argument("--lr", type=float, default=1e-5); ap.add_argument("--lr_d", type=float, default=1e-4)
     ap.add_argument("--adv_start", type=int, default=500); ap.add_argument("--eval_every", type=int, default=250)
@@ -53,6 +57,8 @@ def main():
     m = M.CFMMEM(K=a.K, S_r=6, theta_write=a.theta_write, alloc="anchor",
                  writer_mode="heur", p_uniform=1.0).to(dev)
     m.load_state_dict(torch.load(a.load, map_location=dev, weights_only=False)["model"], strict=False)
+    m.tau0 = a.tau0; m.decay_s = a.decay_s
+    assert a.T <= a.K or a.tau0 > 0, 'T>K requires --tau0>0 for eviction'
     m.theta_grade = a.theta_grade; m.grade_center = a.grade_center
     m.grade_norm = a.grade_norm; m.surprise_src = a.surprise_src
     teach = copy.deepcopy(m).eval()
@@ -73,7 +79,8 @@ def main():
         q, z, ab, w = M.probe_meta(bt, info["w"])
         We = M.expand_state(W, bt["q"].shape[0], bt["q"].shape[1])
         x0 = m.x0_of(q); imp = (w/5.0).clamp(0,1)
-        h = (a.h0/(0.2+imp)).clamp_min(0.02) * (1 + 2*max(0.0, 1-step/1000.0))
+        hb = torch.full_like(imp, a.h0) if a.cor_flat else (a.h0/(0.2+imp)).clamp_min(0.02)
+        h = hb * (1 + 2*max(0.0, 1-step/1000.0))
         u = read_grad(m, We, q, x0)
         with torch.no_grad(): ut = read_grad(teach, We, q, x0)
         lam_adv = a.lam_adv * min(1.0, max(0.0, (step-a.adv_start)/500.0))
