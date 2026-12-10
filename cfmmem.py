@@ -516,6 +516,32 @@ def oracle_state(model, z, mode="single"):
     return z.unsqueeze(1) if pad is None else torch.cat([z.unsqueeze(1), pad], 1)
 
 # ---------------------------------------------------------------- one episode
+def _evict_rewrite(model, W, kmin, full, strength, owner, hosted, pol):
+    """Closing-release (default OFF): eval-only eviction policies. 'strength' (the default)
+    never reaches this function. 'reset' = victim row returned to its anchor before the new write
+    (removes the ghost of the evicted item). 'merge' = reset + the victim row is first slerped into
+    its most-cosine-similar surviving row with phi = s_v/(s_v+s_h) (zero free parameters)."""
+    B = W.shape[0]
+    ar = torch.arange(B, device=W.device)
+    W = W.clone()
+    if pol == "merge":
+        Wn = F.normalize(W, dim=-1)
+        uv = Wn[ar, kmin]
+        c = torch.einsum("bkd,bd->bk", Wn, uv)
+        c[ar, kmin] = -2.0
+        host = c.argmax(-1)
+        uh = Wn[ar, host]
+        om = torch.acos(c[ar, host].clamp(-1 + 1e-6, 1 - 1e-6))
+        sv, sh = strength[ar, kmin], strength[ar, host]
+        phi = sv / (sv + sh).clamp_min(1e-9)
+        sn = torch.sin(om).clamp_min(1e-6)
+        mrg = (torch.sin((1 - phi) * om) / sn).unsqueeze(-1) * uh + (torch.sin(phi * om) / sn).unsqueeze(-1) * uv
+        mrg = F.normalize(mrg, dim=-1) * model.cap_c
+        W[ar[full], host[full]] = mrg[full]
+        hosted[ar[full], owner[ar[full], host[full]]] = True
+    W[ar[full], kmin[full]] = F.normalize(model.W_init.detach()[kmin[full]], dim=-1) * model.cap_c
+    return W
+
 def run_episode(model, bt, L, label, grad, memory=True, m_tok=1,
                 cond_where="write", cond_eps=0.1, p_early=0.5, want_store=False):
     Z, Zc = bt["Z"], bt["Zc"]
@@ -531,6 +557,7 @@ def run_episode(model, bt, L, label, grad, memory=True, m_tok=1,
     strength = torch.zeros(B, model.K, device=Z.device) if track else None
     slot_s = torch.zeros(B, model.K, device=Z.device) if track else None
     owner = torch.full((B, model.K), -1, dtype=torch.long, device=Z.device) if track else None
+    hosted = torch.zeros(B, T, dtype=torch.bool, device=Z.device) if track else None   # closing: merge-host flag
     raw, disp, last, cbars, stores = [], [], None, [], []
     _tsc = []
     stats = {"bite": [], "hit": [], "raw": [], "ang": [], "rad": [],
@@ -552,7 +579,11 @@ def run_episode(model, bt, L, label, grad, memory=True, m_tok=1,
         if track:
             full = occ.all(-1)                                # F41: evict weakest when full
             if bool(full.any()):
-                kmin = strength.argmin(-1)
+                pol = getattr(model, "evict_policy", "strength")      # default == previous behaviour
+                kmin = owner.argmin(-1) if pol == "lru" else strength.argmin(-1)
+                if pol in ("reset", "merge"):
+                    assert not grad, "--evict_policy reset/merge is eval-time only (use adv.py to adapt)"
+                    W = _evict_rewrite(model, W, kmin, full, strength, owner, hosted, pol)
                 occ[full, kmin[full]] = False
                 owner[full, kmin[full]] = -1          # F42: evicted item loses residency
             occ_prev = occ.clone()
@@ -624,7 +655,8 @@ def run_episode(model, bt, L, label, grad, memory=True, m_tok=1,
                    ang=mean(stats["ang"]), rad=mean(stats["rad"]),
                    n50=mean(stats["n50"]), n90=mean(stats["n90"]),
                    ggate=mean(stats["ggate"]), nrows=nrows,
-                   cbar=cbar, store=mean(stores), last=last, resident=resident)
+                   cbar=cbar, store=mean(stores), last=last, resident=resident,
+                   hosted=hosted if track else None)
 
 # ---------------------------------------------------------------- losses
 def probe_meta(bt, w_item, w_abs=1.0):
@@ -834,6 +866,36 @@ def teacher_state_sel(model, Z, w=None, mode="recent"):
     idx = w.topk(model.K, dim=1).indices.sort(dim=1).values
     return torch.gather(Z, 1, idx.unsqueeze(-1).expand(-1, -1, d))
 
+@torch.no_grad()
+def _collect_dump(R, model, ep, bt, info, q, z, ab, keep, u, u0, bi, dev):
+    """Closing-release (default OFF; only when args.dump_probes). Per-probe vectors for the
+    gist/intrusion taxonomy. Draws NO global RNG (null set uses a private generator)."""
+    B, P, d = bt["q"].shape
+    T = bt["Z"].shape[1]
+    ti = bt["t_idx"].clamp_min(0)
+    Zn = F.normalize(bt["Z"], dim=-1)
+    zt = Zn.gather(1, ti.unsqueeze(-1).expand(-1, -1, d))
+    sim = torch.einsum("bpd,btd->bpt", zt, Zn).masked_fill(F.one_hot(ti, T).bool(), -2.0)
+    res = info.get("resident")
+    res = torch.ones(B, T, dtype=torch.bool, device=dev) if res is None else res
+    hst = info.get("hosted")
+    hst = torch.zeros(B, T, dtype=torch.bool, device=dev) if hst is None else hst
+    j_any = sim.argmax(-1)
+    j_res = sim.masked_fill(~res.unsqueeze(1), -2.0).argmax(-1)
+    take = lambda j: Zn.gather(1, j.unsqueeze(-1).expand(-1, -1, d)).reshape(B * P, d)
+    items = dict(U=u, U0=u0, Q=q, ZT=F.normalize(z, dim=-1),
+                 ZR_any=take(j_any), ZR_res=take(j_res),
+                 res_probe=res.gather(1, ti).reshape(-1), host_probe=hst.gather(1, ti).reshape(-1),
+                 t_idx=bt["t_idx"].reshape(-1))
+    for k, v in items.items():
+        R.setdefault("D_" + k, []).append(v[keep])
+    R.setdefault("A_U", []).append(u[ab]); R.setdefault("A_U0", []).append(u0[ab])
+    R.setdefault("A_Q", []).append(q[ab])
+    if bi == 0:                                    # null set: 64 random corpus passages, private RNG
+        g = torch.Generator().manual_seed(4242)
+        idx = torch.randint(ep.z.shape[0], (64,), generator=g)
+        R["D_ZN"] = [F.normalize(ep.z[idx].to(dev), dim=-1)]
+
 # ---------------------------------------------------------------- evaluation
 @torch.no_grad()
 def evaluate(model, ep, args, dev, n_batches=8, n_xi=4, m_min=0.1):
@@ -841,6 +903,7 @@ def evaluate(model, ep, args, dev, n_batches=8, n_xi=4, m_min=0.1):
     grid = torch.tensor([.06, .19, .31, .44, .56, .69, .81, .94], device=dev)
     lo, hi = grid <= .25, grid >= .75
     heur_audit = getattr(args, "heur_audit", False) and not args.no_memory
+    dump = bool(getattr(args, "dump_probes", ""))
     names = ("mem", "abl", "shuf", "teach") + (("heur",) if heur_audit else ())
     R = {k: [] for k in ("cos_q", "seg", "delay", "margin", "b", "cl",
                          "absent_cos", "absent_cos0", "attn", "K")}
@@ -887,6 +950,8 @@ def evaluate(model, ep, args, dev, n_batches=8, n_xi=4, m_min=0.1):
             R["cos_" + c].append((u * z).sum(-1)[keep]); R["cos0_" + c].append((u0 * z).sum(-1)[keep])
             if c == "mem":
                 R["absent_cos"].append((u * q).sum(-1)[ab]); R["absent_cos0"].append((u0 * q).sum(-1)[ab])
+                if dump:
+                    _collect_dump(R, model, ep, bt, info, q, z, ab, keep, u, u0, bi, dev)
         R["cos_q"].append((q * z).sum(-1)[keep])
         R["seg"].append(torch.arange(P, device=dev).expand(B, P).reshape(-1)[keep])
         R["delay"].append(bt["delay"].reshape(-1)[keep])
@@ -1151,6 +1216,11 @@ def main():
     ap.add_argument("--save_all", action="store_true")
     ap.add_argument("--load", default="")
     ap.add_argument("--seed", type=int, default=0)
+    ap.add_argument("--evict_policy", choices=["strength", "lru", "reset", "merge"], default="strength",
+                    help="closing release, eval-time: strength = unchanged default; lru = oldest write; "
+                         "reset = strength victim, row reset to anchor; merge = reset + slerp victim into nearest survivor")
+    ap.add_argument("--dump_probes", default="",
+                    help="closing release: write per-probe vectors/flags of the FINAL eval to this .npz")
     args = ap.parse_args()
     assert args.P <= args.T0 <= args.T
     assert args.T <= args.K or (args.tau0 > 0 and args.alloc in ("excl", "anchor")), \
@@ -1233,13 +1303,16 @@ def main():
           f"lr_w {args.lr_w} ramp {args.lr_warm_ramp} p_early {args.p_early} "
           f"| warm {args.warm_steps} p_teach {args.p_teach}->{args.p_teach_min} "
           f"over {args.teach_steps} | cbar_mid {cbar_mid:.1f} rank1_mid {rank1_mid:.3f} "
-          f"| device {dev} | train books {len(tr.books)}, eval books {len(ev.books)}")
+          f"| device {dev} | train books {len(tr.books)}, eval books {len(ev.books)} "
+          f"| p_uniform {args.p_uniform} tau_r {args.tau_r} decay_s {args.decay_s} strength_s {args.strength_s} "
+          f"teacher_sel {args.teacher_sel} evict_policy {args.evict_policy} sigma_eval {args.sigma} seed {args.seed}")
 
     model.theta_grade = args.theta_grade
     model.grade_center = args.grade_center
     model.grade_norm = args.grade_norm
     model.surprise_src = args.surprise_src
     model.x0_mode = args.x0_mode
+    model.evict_policy = args.evict_policy
     model.p_uniform = args.p_uniform
     cbar_ema = cbar_ref
     rank1_ema = rank1_ref
@@ -1390,7 +1463,12 @@ def main():
             if args.save and args.save_all:
                 torch.save({"model": model.state_dict(), "args": vars(args), "step": step},
                            f"{args.save}.{step}")
-    report(eval_fixed(model, ev, args, dev), args.P, "final", args.match_db, args.n_boot)
+    Rf = eval_fixed(model, ev, args, dev)
+    report(Rf, args.P, "final", args.match_db, args.n_boot)
+    if args.dump_probes:
+        import numpy as np
+        np.savez_compressed(args.dump_probes, **{k: v.detach().cpu().numpy() for k, v in Rf.items()})
+        print(f"dumped {len(Rf)} arrays -> {args.dump_probes}")
     okf = (cbar_ema < cbar_mid) and (rank1_ema < rank1_mid)
     print(f"  [RANK FINAL] cbar_ema {cbar_ema:.1f} < {cbar_mid:.1f} "
           f"and rank1_ema {rank1_ema:.3f} < {rank1_mid:.3f}  ->  {'PASS' if okf else 'FAIL'}")

@@ -1,0 +1,1120 @@
+diff --git a/CLOSING.md b/CLOSING.md
+new file mode 100644
+index 0000000..285e609
+--- /dev/null
++++ b/CLOSING.md
+@@ -0,0 +1,76 @@
++# CFMMEM closing draft
++
++Drafts for README §9–§10 and the closing paragraph. `{…}` = fill from `band.py` / `bridge_analyze.py` output. Nothing here
++states a result that has not been produced.
++
++## A. Pre-registration (commit this file BEFORE running RUNBOOK §1–§3)
++
++Date registered: {YYYY-MM-DD}. Scored afterwards including failures (B4).
++
++| id | prediction | pass rule |
++|---|---|---|
++| R1 | Model A uniform-t 12k + 3k flat correntropy, 4 seeds: sampled gain ∈ [+0.15, +0.17], CONTENT σ0 ≥ 0.20, absent σ0 ≥ 0.93 | across-seed means in range |
++| R2 | uniform-t base beats tilted-t base on gain (n=4 vs n=4) | Welch 95% CI of the difference excludes 0 |
++| R3 | LRU arm (eval-time, 4 Model B checkpoints): strength − LRU CONTENT σ0 > 0 and dF_b(strength) − dF_b(LRU) > 0 | across-seed t95 CI (df 3) excludes 0 |
++| R4 | σ-curve: sampled absent rises monotonically as σ falls; ≥ 0.95 at σ = 0.02 in 4/4 (disclosure, near-tautological given σ0) | as stated |
++| R5 (revised E) | merge − **reset**: raw gist to the nearest resident related item, evicted probes, > 0 | across-seed t95 CI excludes 0 |
++| R6 | merge − reset: own-item cos of merge-host items < 0 (the cost of merging) | across-seed t95 CI < 0 |
++| R7 | ghost: reset − strength own cos of evicted items < 0 (overwrite leaves a trace of the evicted item) | report; no rule |
++
++**Revision note for E.** §10-E registered "own-item fidelity falls, gist stays high" with no comparator, and compared merge
++against *overwrite*. As implemented, overwrite rotates the victim row 1.0 rad toward the new item and keeps the evicted
++item's component: a numpy mirror of `run_episode` gives cos(reused row, evicted item) = 0.49 under overwrite vs 0.15 after a
++reset to the anchor (the new item sits at 0.89 vs 0.84). Merge-vs-overwrite therefore mixes "ghost removed" with "item merged".
++R5/R6 compare against the `reset` arm; the original contrast is reported as P1, labelled confounded.
++
++## B. §9 replacements
++
++**Model A — recommended default (banded, n=4)** — *fill the numbers from `band.py`; the three-way mismatch below is why this
++block is being rewritten.* v1.0.0 quoted CONTENT 0.186 ± 0.010 (n=4, the tilted-t row), gain +0.082 (§9) vs +0.091 (§0.3, equal
++to the seed-0 value), under a command with `--p_uniform 1.0`.
++```
++# stage 1 (uniform t)
++--alloc anchor --writer heur --theta_write 1.0 --surprise_src novelty --p_uniform 1.0 --lam_v 0 --steps 12000 --fixed_eval
++# stage 2 (identical flags to Model B except T/tau)
++adv.py --load CK --lam_adv 0 --lam_cor 0.5 --cor_flat --T 20 --K 32 --theta_write 1.0 --surprise_src novelty --steps 3000 --sel_seed 998
++```
++mem σ0 {…}, sampled {…}, gain {…} (SD {…}, t95 ±{…}), CONTENT σ0 {…}, absent σ0 {…}, n=4.
++
++**Single-seed best (not the headline).** graded θ̄0.85 + flat correntropy (36k + 3k): sampled 0.966, gain +0.171, absent σ0 0.946,
++n=1; prediction registered (+0.16…+0.18), not scored; superseded by the banded default. Open problem C is closed by demotion.
++
++## C. §10 replacement
++
++| | disposition |
++|---|---|
++| A. sampled absent gate | **Closed by disclosure.** Reported as a σ-curve (RUNBOOK §2b); σ0 passes 4/4. The registered σ = 0.02 test restates the σ0 result and is labelled so. No weight tuning. |
++| B. q4 variance bump | **Unresolved, not pursued.** Two hypotheses stand: multiplicative `w`, or eviction-threshold bimodality. The second is checkable from the bridge dump (q4 std among resident-only vs mixed probes): {result or "not run"}. It is not declared a feature. |
++| C. band the 36k graded config | **Closed by demotion** (§9). |
++| D. q2 raw-cos peak / gist retention | **Resolved by the taxonomy** (§D below), base and post stages: {…}. |
++| E. merge-on-evict | **Resolved for the heuristic floor** by R5/R6 with the `reset` control, 4 seeds: {…}. Adaptation need: {Δ after 2k steps vs strength-adaptation control, or "not run"}. |
++| F. T = 80 | {exploratory, 1 seed: dF_b / gain / absent σ0} or **not run (deferred to the successor)**. |
++| G. do not re-open | unchanged. |
++
++**Taxonomy results block.** Five classes, not four (exact, cue-echo, gist-intrusion, degraded-own, confabulation): with q1
++frac>0.9 = 0.275 most outputs are none of the four named in the plan. Thresholds: exact cos(u,z) ≥ 0.90; echo cos(u,q) ≥ 0.95
++(the absent-gate value); gist/own/confab by cue-residualized cosines against a null floor (95th percentile of random corpus
++passages). Composition tables from `bridge_{base,post}.md`: {…}.
++
++## D. Closing paragraph (edit after the runs; every claim carries its n and interval type)
++
++CFMMEM is a closed research line, superseded by the successor and retained as the engineered floor and evaluation apparatus
++(v1.1.0; default-off bridge; v1.0.0 behaviour bit-identical). **Established:** a zero-parameter geometric writer beats learned
++writers at θ1.5 (CONTENT 0.179 vs 0.111, n=4 each, pre-F43 probe sets, Welch 95% CI of the difference [+0.011, +0.125]) with
++~10× lower seed variance; decoupling importance from the timestep distribution raises Model A gain {+0.0xx → +0.1xx, n=4 vs 4,
++CI […]} [CONFIRM after RUNBOOK §1: with n=1 vs n=4 this is p ≈ 0.15]; importance-shaped persistence is a capacity effect: Model B
++over 4 seeds gives gain +0.100 (SD 0.002), CONTENT 0.1236 (SD 0.0012), absent σ0 0.957 (SD 0.002), dF_b +0.120 with dC_b > 0, and
++the strength-vs-LRU contrast is {banded over 4 seeds with the eval-time LRU arm: …} [until then: one trained pair]; the eviction
++policy's CONTENT/HEADROOM against the τ-aligned importance oracle is {0.98x, n=4, t95 […]} (n=3 so far: 0.988, [0.949, 1.027]).
++**Falsified and retracted** (§8.6, unchanged): read-step scaling, reader noise fragility, CONTENT compression past 12k, the
++4.8:1 exchange-rate cliff, the adversarial refinement, graded write fidelity at T ≤ K, the θ̄ 0.85 sweet spot, the middle-bin
++oracle shortfall; and the v1.0.0 ledger inconsistencies corrected in this release. **Measured for the successor:** the heuristic
++floor's numbers on the new metrics — taxonomy composition for evicted/resident/merge-host probes, the merge-vs-reset contrasts,
++and {reader adaptation need}. **Deliberately handed off:** merge dynamics, a learned eviction/merge policy, gist targets for
++the reader (v1.0.0 post-training targets evicted items as if resident; `--evict_aware` exists, default off), dynamic occupancy
++(under eviction anchor allocation has a single free slot, so its locality mechanism is inactive), and graded rather than
++binary persistence. This list is the successor's opening spec.
+diff --git a/README.md b/README.md
+index f9e9377..5a4903d 100644
+--- a/README.md
++++ b/README.md
+@@ -58,9 +58,9 @@ Teacher (perfect slots) σ0 = 0.985 → Model A is **0.005 from the ceiling**. G
+ |---|---|---|---|---|---|---|---|---|
+ | floor θ1.0, novelty, τ₀120 | 12k | 0.871 | +0.028 | 0.0731 ± 0.0002 | 0.86 | 0.982 | +0.090 | **4** |
+ | **+ flat correntropy** | 12k+3k | **0.916** | **+0.100 ± 0.002** | **0.1237 ± 0.001** | **1.04** | **0.956** | **+0.120** | **4** |
+-| same, τ-aligned oracle scoring | eval-only | — | — | 0.1239 | **0.988 ± 0.013** | — | — | 3 |
++| same, τ-aligned oracle scoring | eval-only | — | — | 0.1239 | **0.988** (SD 0.016; t95 [0.949, 1.027]) | — | — | 3 |
+ 
+-The online causal eviction policy reaches **98.8% of an offline oracle that sees the whole episode**.
++Against the τ-aligned offline importance oracle (which sees the whole episode and ranks by the scoring formula `w`), CONTENT/HEADROOM is **0.988** (n=3, SD 0.016, 95% t-interval [0.949, 1.027] — it includes 1.0). The ratio is a CONTENT/HEADROOM quotient, not a bounded fraction of an optimum (it exceeds 1 in the T≤K runs).
+ 
+ Three facts summarize the release:
+ 
+@@ -207,6 +207,8 @@ $$w_i = (\varepsilon+s_i)\big(\varepsilon + e^{-\delta_i/\tau_r}\big), \quad \de
+ **Retention strength** (eviction policy):
+ $$\text{strength}_i = (1+s_i)\,e^{-\text{age}_i/\tau_i}, \qquad \tau_i = \tau_0(1+\text{decay\_s}\cdot s_i)$$
+ 
++*(As implemented, the `s_i` inside `strength` and `τ_i` is the normalized, ε-shifted surprise `b_i = ε + s_i/s_ema`, where `s_ema` is a running mean stored in the checkpoint buffer; the eviction policy is therefore "zero-parameter" only given that frozen statistic. `--strength_s 0` alone is NOT pure LRU: `τ_i` still depends on surprise unless `--decay_s 0` too. The release's `--evict_policy lru` evicts the oldest write and is pure recency.)*
++
+ These are **different objectives when τ_r ≠ τ₀**. At δ=39: `e^{−39/10} = 0.020` vs `e^{−39/120} = 0.72`. With defaults the *scorer* is recency-dominated and the *policy* is surprise-dominated. Any oracle built from `w` must have `τ_r` aligned to `τ₀` before `mem − oracle` reads as a policy gap.
+ 
+ ---
+@@ -227,7 +229,7 @@ Since `tanh(8) ≈ 0.999998`, each substep takes essentially the full `t_max`, s
+ 
+ Logged `n/tmax ≈ 8` and `ggate ≈ 0` in these runs is **by design** (gate-saturating write), not pathology.
+ 
+-**Achievable fidelity.** Anchor allocation starts at angle `α_0 = arccos(cos(z, anchor))`. For m free anchors in d dimensions, random-projection theory gives `E[max cos] ≈ √(2 ln m)/√d`; with m≈22, d=384 this is ≈0.10, so `α_0 ≈ 1.471` rad. After rotating θ toward z:
++**Achievable fidelity.** Anchor allocation starts at angle `α_0 = arccos(cos(z, anchor))`. For m free anchors in d dimensions, the expected maximum of m random cosines is `E[max cos] ≈ 0.10` for m≈22, d=384 (simulated, 2×10⁴ draws: 0.097), so `α_0 ≈ 1.47` rad. (The asymptotic bound `√(2 ln m)/√d` gives 0.127 here — it is loose at small m and should not be quoted as the estimate.) After rotating θ toward z:
+ 
+ $$\cos(W_k,z) = \cos(\alpha_0 - \theta)$$
+ 
+@@ -297,7 +299,7 @@ The flow-matching term is a **faithfulness anchor**; the distillation term ties
+ |---|---|---|
+ | 0.1 | 0.145 | **0.156** |
+ | 1.0 | 0.008 | 0.046 |
+-| 5.0 | 2×10⁻⁷ | **0.040** |
++| 5.0 | 2×10⁻⁸ | **0.040** |
+ 
+ The most important items received **4× less early-t training** — and `t≈0` is where the reader decides whether to consult memory. Symptom: padding attention 0.196 at t=.15 vs ~0.000 at t=.85. Fix: `--p_uniform 1.0`. Importance weights the **loss**; uniform sampling covers the **field**.
+ 
+@@ -319,6 +321,8 @@ The most important items received **4× less early-t training** — and `t≈0`
+ 
+ **Four read states.** `mem` (written W), `abl` (W_init), `shuf` (another episode's W), `teach` (perfect slots). Optional fifth: `heur` (the floor, RNG-forked).
+ 
++**Interval conventions.** A bare `±` over seeds is the sample SD (ddof=1); a 95% interval over n=4 seeds is ±3.18·SD/√n = ±1.59·SD and is labelled `t95`. Bootstrap CIs on a single run are over the 30 fixed eval books and are conditional on them; they do not measure seed variance. `band.py` generates the banded tables from logs.
++
+ **Paired contrasts**, home-book-clustered bootstrap 2000×, common random numbers so states share noise draws:
+ 
+ $$\text{GENERIC} = \cos_{\text{mem}}-\cos_{\text{abl}},\quad \text{CONTENT} = \cos_{\text{mem}}-\cos_{\text{shuf}},\quad \text{HEADROOM} = \cos_{\text{teach}}-\cos_{\text{abl}}$$
+@@ -331,7 +335,7 @@ $$\text{GENERIC} = \cos_{\text{mem}}-\cos_{\text{abl}},\quad \text{CONTENT} = \c
+ 
+ **Read-start accounting.** `cos(x_0,z)` and `gain over START` logged every eval.
+ 
+-**Audit.** Within delay-bin × margin-tercile cells, `dF_b` (fidelity-by-surprise slope) and `dC_b` (content-by-surprise slope); `S_b = dF_b − dC_b`. Goal: `dF_b > 0` **and** `dC_b ≈ 0`. `S_b > 0` driven by `dC_b < 0` is a failure.
++**Audit.** Within delay-bin × margin-tercile cells, `dF_b` (fidelity-by-surprise slope) and `dC_b` (content-by-surprise slope); `S_b = dF_b − dC_b`. Goal: `dF_b > 0` **and** `dC_b ≥ 0` (Model B passes with `dC_b ≈ +0.035`: high-surprise items gain content as well as fidelity). `S_b > 0` driven by `dC_b < 0` is a failure.
+ 
+ **Gates.** RANK (`cbar_ema`, `rank1_ema`) at 2nd post-warm eval and FINAL; CONTENT CI lower > 0; absent `cos(u,q) ≥ 0.95`.
+ 
+@@ -367,7 +371,7 @@ $$\text{GENERIC} = \cos_{\text{mem}}-\cos_{\text{abl}},\quad \text{CONTENT} = \c
+ 
+ **C1. Related memories near each other, but distinctly.** Achieved via anchor allocation (locality in the assignment map). Merging-by-fading was replaced by eviction.
+ **C2. Content measured against headroom, not loss.** Extended: at ceiling, contrasts compress because the reader improves on *wrong* states too. Report absolute gain and gain-over-start alongside.
+-**C3. Importance-shaped persistence.** Achieved under T>K, replicated 4 seeds, with an LRU control reversing the effect.
++**C3. Importance-shaped persistence.** Achieved under T>K and replicated over 4 seeds. The LRU control of §8.5 is a single trained pair (paired CI is over eval books, not seeds) until the eval-time `--evict_policy lru` arm is banded over the 4 Model B checkpoints.
+ 
+ ---
+ 
+@@ -485,7 +489,7 @@ ratio > 1 in 4/4; absent σ0 ≥ 0.95 in 4/4; audit pass signature (dF_b>0 **and
+ | 2 | 0.128 | 0.123 | 0.087 | 0.067 | **0.047** |
+ | 3 | 0.124 | 0.116 | 0.084 | 0.065 | **0.044** |
+ 
+-q5/q1 = **0.35 ± 0.02**, invariant to teacher choice.
++q5/q1 = **0.35** (SD 0.013, n=4; 95% t-interval ±0.021), invariant to teacher choice.
+ 
+ **τ-aligned oracle scoring (F45 + `--tau_r 120`), 3 seeds:**
+ 
+diff --git a/RUNBOOK.md b/RUNBOOK.md
+new file mode 100644
+index 0000000..cdd4dc4
+--- /dev/null
++++ b/RUNBOOK.md
+@@ -0,0 +1,147 @@
++# CFMMEM closure runbook
++
++Everything that needs torch is here, in dependency order. Everything else (`band.py`, `bridge_analyze.py`,
++`summarize.py`) is numpy/stdlib and was tested without torch. **The torch-side patch was compile-checked only —
++the regression in step 0b is what proves it did not change v1.0.0 behaviour. Do not skip it.**
++
++```bash
++mkdir -p logs dumps
++```
++
++## 0. Freeze, patch, regress  (minutes)
++
++**0a. Tag the floor as it stands (before applying anything).**
++```bash
++git tag -a v1.0.0 1cf92e3 -m "floor: spec of 2026-12-08, pre-bridge"
++git apply closing.patch && git add -A    # do NOT commit/tag v1.1.0 until 0b passes
++```
++
++**0b. Default-off must be bit-identical.** The README's smoke run does not touch the eviction block I edited, so run both:
++```bash
++git worktree add ../cfm_v100 v1.0.0
++for CFG in "--steps 3000 --lam_v 0 --alloc excl" \
++           "--steps 600 --lam_v 0 --alloc anchor --writer heur --theta_write 1.0 --surprise_src novelty --p_uniform 1.0 --T 40 --K 32 --tau0 120 --decay_s 2.0 --eval_every 200"; do
++  (cd ../cfm_v100 && python cfmmem.py --cache ../CFMMEM/gut_minilm.pt $CFG --fixed_eval --save /tmp/o.pt) > /tmp/old.log 2>&1
++  python cfmmem.py --cache gut_minilm.pt $CFG --fixed_eval --save /tmp/n.pt > /tmp/new.log 2>&1
++  diff <(grep -v '^memory, label\|^saved' /tmp/old.log) <(grep -v '^memory, label\|^saved' /tmp/new.log) && echo "BIT-IDENTICAL: $CFG"
++done
++```
++(Same device and torch build required — B8. The header line is excluded because v1.1 appends config fields to it.)
++
++**0c. Verify what the existing checkpoints actually are** (the v1.0.0 log header did not print these):
++```bash
++python ckpt_args.py ck_*.pt ck_p29_*.pt > ckpt_manifest.json     # exclude the *.pt.<step> intermediates
++python - <<'EOF'
++import json; m=json.load(open("ckpt_manifest.json"))
++for k,v in m.items(): print(k, {x:v["args"][x] for x in ("p_uniform","strength_s","decay_s","tau0","T","surprise_src","steps")})
++EOF
++```
++Read off: (i) `p_uniform` of the n=4 Model A band (0.2 = tilted, 1.0 = uniform) — this settles ledger item 1;
++(ii) `strength_s` and `decay_s` of `ck_p29_LRU.pt` — pure recency needs **both** 0; (iii) whether adv.py-saved best was the last step:
++```bash
++for f in B_coor_s?.log; do echo $f; grep "saved (best" $f | tail -1; done      # last saved step == 3000 ? no selection leak : leak
++```
++If any is earlier than 3000, v1.0.0 save-best selected on the report probes (seed 999); re-run that post-training with `--sel_seed 998`.
++
++**0d. Pin the probe set.**
++```bash
++python probe_hash.py --cache gut_minilm.pt | tee probe_hash.txt      # must print probes=410 (T=20) and 397 (T=40)
++```
++
++## 1. Headline ledger: band Model A  (the only real training compute)
++
++Base = the README §11 command (uniform t). Post-training uses the *same* flags as Model B (`--cor_flat`), plus the flags
++the §9 line omitted (`--surprise_src novelty`, `--T 20`, `--theta_write 1.0`). Scoring is a separate `--steps 0` run because
++adv.py does not print a `[final]` block.
++```bash
++for s in 0 1 2 3; do
++  python cfmmem.py --cache gut_minilm.pt --steps 12000 --lam_v 0 --alloc anchor --writer heur --theta_write 1.0 \
++    --surprise_src novelty --p_uniform 1.0 --seed $s --fixed_eval --save ck_A_s$s.pt --save_all 2>&1 | tee A_s$s.log
++  python adv.py --load ck_A_s$s.pt --steps 3000 --lam_adv 0 --lam_cor 0.5 --cor_flat --T 20 --K 32 --theta_write 1.0 \
++    --surprise_src novelty --seed $s --eval_every 500 --sel_seed 998 --save ck_A_post_s$s.pt 2>&1 | tee A_coor_s$s.log
++  python cfmmem.py --cache gut_minilm.pt --load ck_A_post_s$s.pt --steps 0 --alloc anchor --writer heur --theta_write 1.0 \
++    --surprise_src novelty --p_uniform 1.0 --seed $s --fixed_eval 2>&1 | tee A_post_s$s.log
++done
++```
++You need **four** post-training runs, not three: the existing n=1 post-trained point is 12k + 1.25k *banded* correntropy, a different config.
++
++If 0c shows the old n=4 band is tilted (`p_uniform 0.2`), keep it as its own row and give its command explicitly
++(`--p_uniform 0.2`); do not retrofit the label. Then:
++```bash
++python band.py --group "A_uniform_base=A_s?.log" --group "A_uniform_post=A_post_s?.log" \
++               --group "A_tilted_base=<glob of the tilted logs>" --compare A_uniform_base A_tilted_base
++```
++This comparison is the evidence for the "uniform-t decoupling" claim; with uniform n=1 vs tilted n=4 it is not significant
++(CONTENT 0.2075 vs 0.186 ± 0.010: t = 1.92, df 3, p ≈ 0.15).
++
++**Pre-register before running** (see CLOSING.md): sampled gain +0.15…+0.17, CONTENT σ0 ≥ 0.20, absent σ0 ≥ 0.93, 4 seeds.
++
++## 2. Model B completion  (eval-only)
++
++**2a. Oracle scoring for seed 3** (the 98.8% is currently n=3):
++```bash
++s=3; python cfmmem.py --cache gut_minilm.pt --load ck_B_s$s.pt --steps 0 --alloc anchor --writer heur --theta_write 1.0 \
++  --surprise_src novelty --p_uniform 1.0 --T 40 --K 32 --tau0 120 --decay_s 2.0 --tau_r 120 --teacher_sel importance \
++  --fixed_eval 2>&1 | tee B_score_s3.log
++```
++
++**2b. Gate A as a disclosure table** (sampled absent vs read noise; σ = 0.05 must reproduce the existing logs):
++```bash
++for s in 0 1 2 3; do for sg in 0 0.01 0.02 0.03 0.05; do
++  python cfmmem.py --cache gut_minilm.pt --load ck_B_s$s.pt --steps 0 --alloc anchor --writer heur --theta_write 1.0 \
++    --surprise_src novelty --p_uniform 1.0 --T 40 --K 32 --tau0 120 --decay_s 2.0 --tau_r 120 --teacher_sel importance \
++    --seed $s --fixed_eval --sigma $sg 2>&1 | tee logs/sig_${sg}_s$s.log
++done; done
++grep -H "absent probes" logs/sig_*_s?.log
++```
++Note the prediction "sampled absent ≥ 0.95 at σ = 0.02" is close to a restatement of the σ0 result (σ0 already passes 4/4 and
++sampled → σ0 as σ → 0). Report the curve; do not present it as a test that could have failed.
++
++## 3. Bridge experiments  (eval-only: 4 seeds × {base, post} × {strength, reset, merge, lru} = 32 evals)
++
++```bash
++for s in 0 1 2 3; do for stage in base post; do
++  CK=ck_B_s$s.pt; [ $stage = base ] && CK=ck_B_base_s$s.pt
++  for pol in strength reset merge lru; do
++    python cfmmem.py --cache gut_minilm.pt --load $CK --steps 0 --alloc anchor --writer heur --theta_write 1.0 \
++      --surprise_src novelty --p_uniform 1.0 --T 40 --K 32 --tau0 120 --decay_s 2.0 --tau_r 120 --teacher_sel importance \
++      --seed $s --fixed_eval --evict_policy $pol --dump_probes dumps/dump_${stage}_${pol}_s$s.npz 2>&1 \
++      | tee logs/dump_${stage}_${pol}_s$s.log
++  done
++done; done
++```
++**Regression anchor:** the `strength` arm's `[final]` block must equal your existing `B_score_s$s.log` (σ0 columns exactly, same device).
++`bridge_analyze.py` prints the same numbers from the dump, plus `dF_b`/`dC_b` from a numpy port of `M.did` — compare them with the log.
++
++```bash
++python bridge_analyze.py --dir dumps --stage post --json bridge_post.json | tee bridge_post.md
++python bridge_analyze.py --dir dumps --stage base --json bridge_base.json | tee bridge_base.md
++```
++Run **both** stages. `adv.py` (v1.0.0) trains the reader on evicted items with the *true* item as target; stage 1 trains them
++as cue-echo. Whatever gist the post-trained reader shows is partly trained in; base-vs-post separates that.
++
++**Optional adaptation measurement** (the "how much does the reader need" number), with its control:
++```bash
++for s in 0 1 2 3; do for pol in merge strength; do
++  python adv.py --load ck_B_s$s.pt --steps 2000 --lam_adv 0 --lam_cor 0.5 --cor_flat --T 40 --K 32 --tau0 120 --decay_s 2.0 \
++    --surprise_src novelty --theta_write 1.0 --seed $s --eval_every 500 --sel_seed 998 --evict_policy $pol \
++    --save ck_B_adapt_${pol}_s$s.pt 2>&1 | tee logs/adapt_${pol}_s$s.log
++done; done
++# then dump the merge arm for each adapted checkpoint (stage name "adaptmerge" / "adaptctl") and compare to post
++```
++The `strength` adaptation is the control: it isolates "adapted to merged states" from "2k more post-training".
++
++## 4. Optional exploratory: T = 80 (one seed, label it exploratory)
++```bash
++python cfmmem.py --cache gut_minilm.pt --steps 12000 --lam_v 0 --alloc anchor --writer heur --theta_write 1.0 \
++  --surprise_src novelty --p_uniform 1.0 --T 80 --K 32 --tau0 120 --decay_s 2.0 --seed 0 --fixed_eval \
++  --save ck_T80_base_s0.pt 2>&1 | tee T80_base_s0.log
++python adv.py --load ck_T80_base_s0.pt --steps 3000 --lam_adv 0 --lam_cor 0.5 --cor_flat --T 80 --K 32 --tau0 120 --decay_s 2.0 \
++  --surprise_src novelty --theta_write 1.0 --seed 0 --eval_every 500 --sel_seed 998 --save ck_T80_s0.pt 2>&1 | tee T80_coor_s0.log
++```
++
++## 5. Tables, release
++```bash
++python band.py --group "B_post=B_score_s?.log" --group "B_base=B_base_s?.log" > band_B.md
++bash package_release.sh v1.1.0
++```
+diff --git a/adv.py b/adv.py
+index aa9954b..6917444 100644
+--- a/adv.py
++++ b/adv.py
+@@ -33,6 +33,17 @@ def quint(w, c, ct):
+         g = c[m]-ct[m]; out.append(f"q{k+1}:{g.mean():+.3f}/{g.std():.3f}")
+     return " ".join(out)
+ 
++def sub_evicted(bt, info):
++    """cfmmem.py stage-1 convention: an evicted item's probe targets the cue and counts as absent."""
++    if info.get("resident") is None:
++        return bt
++    ti = bt["t_idx"]
++    evic = (ti >= 0) & ~info["resident"].gather(1, ti.clamp_min(0))
++    bt = dict(bt)
++    bt["z"] = torch.where(evic.unsqueeze(-1), bt["q"], bt["z"])
++    bt["absent"] = bt["absent"] | evic
++    return bt
++
+ def main():
+     ap = argparse.ArgumentParser()
+     ap.add_argument("--cache", default="gut_minilm.pt"); ap.add_argument("--load", required=True)
+@@ -52,12 +63,22 @@ def main():
+     ap.add_argument("--grade_center", action="store_true")
+     ap.add_argument("--grade_norm", action="store_true")
+     ap.add_argument("--surprise_src", choices=["reader","novelty"], default="reader")
+-    ap.add_argument("--save", default="ck_adv.pt"); a = ap.parse_args()
++    ap.add_argument("--save", default="ck_adv.pt")
++    ap.add_argument("--sel_seed", type=int, default=999,
++                    help="seed of the save-best selection probes. 999 (default) == the final report set, i.e. "
++                         "selection on the test probes (bit-identical to v1.0.0); use 998 for a separate selection set")
++    ap.add_argument("--evict_policy", choices=["strength", "lru", "reset", "merge"], default="strength",
++                    help="closing release: policy used for T>K states while adapting the reader")
++    ap.add_argument("--evict_aware", action="store_true",
++                    help="closing release: evicted probes get target=cue and count as absent (as in cfmmem.py stage 1). "
++                         "Default OFF = v1.0.0 behaviour (reader is trained to retrieve items that are no longer resident)")
++    a = ap.parse_args()
+     dev = "cuda" if torch.cuda.is_available() else "cpu"; torch.manual_seed(a.seed)
+     m = M.CFMMEM(K=a.K, S_r=6, theta_write=a.theta_write, alloc="anchor",
+                  writer_mode="heur", p_uniform=1.0).to(dev)
+     m.load_state_dict(torch.load(a.load, map_location=dev, weights_only=False)["model"], strict=False)
+     m.tau0 = a.tau0; m.decay_s = a.decay_s
++    m.evict_policy = a.evict_policy
+     assert a.T <= a.K or a.tau0 > 0, 'T>K requires --tau0>0 for eviction'
+     m.theta_grade = a.theta_grade; m.grade_center = a.grade_center
+     m.grade_norm = a.grade_norm; m.surprise_src = a.surprise_src
+@@ -76,6 +97,8 @@ def main():
+     for step in range(1, a.steps+1):
+         bt = M.to_dev(tr.batch(a.B), dev)
+         W, info = M.run_episode(m, bt, 6, "full", grad=False, memory=True)
++        if a.evict_aware:
++            bt = sub_evicted(bt, info)
+         q, z, ab, w = M.probe_meta(bt, info["w"])
+         We = M.expand_state(W, bt["q"].shape[0], bt["q"].shape[1])
+         x0 = m.x0_of(q); imp = (w/5.0).clamp(0,1)
+@@ -111,12 +134,14 @@ def main():
+                 dz, du = D(z,q).mean().item(), D(u.detach(),q).mean().item()
+             m.eval(); st_py = random.getstate()
+             with torch.no_grad(), torch.random.fork_rng(devices=[dev] if dev=="cuda" else []):
+-                random.seed(999); torch.manual_seed(999)
+-                ev.rng = random.Random(999); ev.g = torch.Generator().manual_seed(999)
++                random.seed(a.sel_seed); torch.manual_seed(a.sel_seed)
++                ev.rng = random.Random(a.sel_seed); ev.g = torch.Generator().manual_seed(a.sel_seed)
+                 ds,cs,ct,ws = [],[],[],[]
+                 for _ in range(4):
+                     b2 = M.to_dev(ev.batch(a.B), dev)
+                     W2,i2 = M.run_episode(m,b2,6,"full",grad=False,memory=True)
++                    if a.evict_aware:
++                        b2 = sub_evicted(b2, i2)
+                     q2,z2,_,w2 = M.probe_meta(b2,i2["w"])
+                     kp = b2["margin"].reshape(-1) >= 0.1
+                     W2e = M.expand_state(W2,b2["q"].shape[0],b2["q"].shape[1])[kp]
+diff --git a/band.py b/band.py
+new file mode 100644
+index 0000000..5edfec5
+--- /dev/null
++++ b/band.py
+@@ -0,0 +1,91 @@
++#!/usr/bin/env python3
++"""band.py -- generate the README's seed-band tables from logs (numpy/stdlib only, no torch).
++
++  python band.py --group "A_uniform=A_s?.log" --group "A_tilted=A_tilt_s?.log" --compare A_uniform A_tilted
++  python band.py --group "B_post=B_score_s?.log" --group "B_base=B_base_s?.log"
++
++Every table row is mean, SD (ddof=1), 95% t-interval over SEEDS (df = n-1), min..max, n.
++'+-' is never printed without saying which of these it is. A group with n < 4 is flagged: the repo's own standard is
++'banded across seeds', so an n=1 row is a single run, not a band.
++Reads the same [final] block that summarize.py parses (it imports summarize.parse).
++"""
++import argparse, glob, math, sys
++import numpy as np
++from summarize import parse
++
++T95 = {1: 12.706, 2: 4.303, 3: 3.182, 4: 2.776, 5: 2.571, 6: 2.447, 7: 2.365}
++METRICS = [("mem0", "mem s0"), ("mem", "mem sampled"), ("gain", "gain"), ("C0", "CONTENT s0"),
++           ("ratio", "ratio C/HEAD"), ("abs0", "absent s0"), ("abs", "absent sampled"), ("id", "identity")]
++
++
++def band(v):
++    v = np.asarray([x for x in v if x is not None], float)
++    n = len(v)
++    if n == 0:
++        return None
++    sd = v.std(ddof=1) if n > 1 else float("nan")
++    hw = T95[n - 1] * sd / math.sqrt(n) if n > 1 else float("nan")
++    return dict(n=n, mean=v.mean(), sd=sd, lo=v.mean() - hw, hi=v.mean() + hw, mn=v.min(), mx=v.max())
++
++
++def welch(a, b):
++    a, b = np.asarray(a, float), np.asarray(b, float)
++    na, nb = len(a), len(b)
++    if na < 2 or nb < 2:
++        return None
++    va, vb = a.var(ddof=1) / na, b.var(ddof=1) / nb
++    if va + vb == 0:
++        return None
++    se = math.sqrt(va + vb)
++    df = (va + vb) ** 2 / (va ** 2 / (na - 1) + vb ** 2 / (nb - 1)) if (va + vb) > 0 else float("nan")
++    try:
++        from scipy import stats
++        tc = stats.t.ppf(0.975, df)
++        p = 2 * (1 - stats.t.cdf(abs((a.mean() - b.mean()) / se), df))
++    except Exception:
++        tc = T95.get(int(round(df)), 2.0)
++        p = float("nan")
++    d = a.mean() - b.mean()
++    return dict(diff=d, se=se, df=df, lo=d - tc * se, hi=d + tc * se, p=p)
++
++
++def main():
++    ap = argparse.ArgumentParser()
++    ap.add_argument("--group", action="append", default=[], help="LABEL=glob")
++    ap.add_argument("--compare", nargs=2, action="append", default=[], metavar=("A", "B"))
++    a = ap.parse_args()
++    groups = {}
++    for g in a.group:
++        lab, pat = g.split("=", 1)
++        files = sorted(glob.glob(pat))
++        if not files:
++            print(f"[warn] no files for {lab}: {pat}", file=sys.stderr)
++        groups[lab] = [parse(f) for f in files]
++    print("| group | n | " + " | ".join(m[1] for m in METRICS) + " |")
++    print("|---|---|" + "---|" * len(METRICS))
++    for lab, rows in groups.items():
++        cells = []
++        for key, _ in METRICS:
++            b = band([r.get(key) for r in rows])
++            if b is None:
++                cells.append("-")
++            elif b["n"] < 2:
++                cells.append(f"{b['mean']:.4f} (n=1)")
++            else:
++                cells.append(f"{b['mean']:.4f} (SD {b['sd']:.4f}; t95 ±{b['mean'] - b['lo']:.4f})")
++        flag = "" if len(rows) >= 4 else "  **n<4: not a band**"
++        print(f"| {lab}{flag} | {len(rows)} | " + " | ".join(cells) + " |")
++    for A, B in a.compare:
++        print(f"\nWelch {A} - {B} (over seeds):")
++        for key, nm in METRICS:
++            va = [r.get(key) for r in groups[A] if r.get(key) is not None]
++            vb = [r.get(key) for r in groups[B] if r.get(key) is not None]
++            w = welch(va, vb)
++            if w:
++                print(f"  {nm:<16} diff {w['diff']:+.4f}  95% CI [{w['lo']:+.4f},{w['hi']:+.4f}]  df {w['df']:.1f}  p {w['p']:.3f}")
++            elif va and vb:
++                print(f"  {nm:<16} diff {np.mean(va) - np.mean(vb):+.4f}  (one group has n=1: no interval is possible)")
++
++
++if __name__ == "__main__":
++    main()
+diff --git a/bridge_analyze.py b/bridge_analyze.py
+new file mode 100644
+index 0000000..3ecbe07
+--- /dev/null
++++ b/bridge_analyze.py
+@@ -0,0 +1,328 @@
++#!/usr/bin/env python3
++"""bridge_analyze.py -- gist / intrusion taxonomy and eviction-policy contrasts (numpy only, no torch).
++
++Input : .npz dumps written by  cfmmem.py --steps 0 --load CK ... --evict_policy P --dump_probes dump_<stage>_<P>_s<seed>.npz
++Output: markdown tables on stdout (+ optional --json).
++
++    python bridge_analyze.py --dir dumps --stage post --arms strength reset merge lru --seeds 0 1 2 3
++    python bridge_analyze.py --selftest
++
++ARMS (all read the same probes, same read noise; victim choice is identical in strength/reset/merge):
++  strength  v1.0.0 behaviour: victim row is overwritten IN PLACE (leaves a ghost of the evicted item)
++  reset     same victim, row returned to its anchor before the write      (control for the ghost)
++  merge     reset + victim slerped into its most-similar survivor, phi = s_v/(s_v+s_h)
++  lru       oldest write evicted (pure recency)
++
++TAXONOMY (per present probe, sigma=0 read u0; q = cue; z = own item; r = nearest RESIDENT other item in the episode)
++  cos_perp(a,b) = cosine after removing the cue direction from both  (cue and items are all mutually correlated;
++                  raw cosines cannot tell 'moved toward r' from 'stayed at the cue')
++  1 exact         cos(u0,z) >= --exact (0.90)
++  2 cue-echo      cos(u0,q) >= --echo  (0.95)                    [same threshold as the absent gate]
++  3 gist          else, cos_perp(u0,r) >= floor and cos_perp(u0,r) > cos_perp(u0,z)
++  4 degraded-own  else, cos_perp(u0,z) >= floor
++  5 confabulation else (nothing above the null floor)
++  floor = --floor_pct (95th) percentile of cos_perp(u0, random corpus passage), pooled per arm  (derived, not tuned).
++  The plan's 4 classes had no 'degraded-own'; with q1 frac>0.9 = 0.275 most outputs are neither exact nor echo.
++"""
++import argparse, glob, json, os, sys, tempfile
++import numpy as np
++
++CLASSES = ["exact", "echo", "gist", "degraded_own", "confab"]
++T95 = {1: 12.706, 2: 4.303, 3: 3.182, 4: 2.776, 5: 2.571, 6: 2.447, 7: 2.365, 8: 2.306}
++
++
++def unit(x):
++    return x / np.maximum(np.linalg.norm(x, axis=-1, keepdims=True), 1e-12)
++
++
++def perp(x, q):
++    return x - (x * q).sum(-1, keepdims=True) * q
++
++
++def cos_perp(a, b, q):
++    return (unit(perp(a, q)) * unit(perp(b, q))).sum(-1)
++
++
++def load(path):
++    z = np.load(path)
++    return {k: z[k] for k in z.files}
++
++
++def per_probe(D, exact, echo, floor_pct):
++    U0, Q, ZT, ZR = D["D_U0"], D["D_Q"], D["D_ZT"], D["D_ZR_res"]
++    out = {}
++    out["own"] = (U0 * ZT).sum(-1)
++    out["cue"] = (U0 * Q).sum(-1)
++    out["rel_raw"] = (U0 * ZR).sum(-1)
++    out["own_perp"] = cos_perp(U0, ZT, Q)
++    out["gist"] = cos_perp(U0, ZR, Q)
++    null = np.stack([cos_perp(U0, np.broadcast_to(zn, U0.shape), Q) for zn in D["D_ZN"]], 1)
++    floor = float(np.percentile(null, floor_pct))
++    out["floor"] = floor
++    c = np.full(len(U0), 4)                                   # confab
++    c[out["own_perp"] >= floor] = 3                           # degraded-own
++    c[(out["gist"] >= floor) & (out["gist"] > out["own_perp"])] = 2   # gist
++    c[out["cue"] >= echo] = 1
++    c[out["own"] >= exact] = 0
++    out["cls"] = c
++    return out
++
++
++def cluster_ci(x, cl, n_boot=2000, seed=0):
++    """home-book-clustered bootstrap of mean(x); mirrors M.cluster_ci."""
++    ids, inv = np.unique(cl, return_inverse=True)
++    n = len(ids)
++    if n < 2 or len(x) < 2:
++        return float(np.mean(x)) if len(x) else np.nan, np.nan, np.nan
++    s = np.bincount(inv, weights=x, minlength=n)
++    k = np.bincount(inv, minlength=n).astype(float)
++    idx = np.random.default_rng(seed).integers(0, n, size=(n_boot, n))
++    bs = s[idx].sum(1) / np.maximum(k[idx].sum(1), 1e-9)
++    lo, hi = np.percentile(bs, [2.5, 97.5])
++    return float(x.mean()), float(lo), float(hi)
++
++
++def lower_median(x):
++    return np.sort(x)[(len(x) - 1) // 2]
++
++
++def did(Fe, Ce, lab, delay, mar, db=3, min_cell=8):
++    """numpy port of M.did (torch.median = LOWER median; bucketize(right=False) = searchsorted 'left')."""
++    if len(Fe) < min_cell:
++        return np.nan, np.nan
++    qm = np.quantile(mar, [1 / 3, 2 / 3])
++    mb = np.searchsorted(qm, mar, side="left")
++    dbin = np.floor_divide(delay, db)
++    sF = sC = n = 0.0
++    for k in np.unique(dbin):
++        for j in range(3):
++            c = (dbin == k) & (mb == j)
++            if c.sum() < min_cell:
++                continue
++            high = lab[c] > lower_median(lab[c])
++            if high.all() or (~high).all():
++                continue
++            sF += (Fe[c][~high].mean() - Fe[c][high].mean()) * c.sum()
++            sC += (Ce[c][~high].mean() - Ce[c][high].mean()) * c.sum()
++            n += c.sum()
++    return (sF / n, sC / n) if n else (np.nan, np.nan)
++
++
++def seed_band(vals):
++    v = np.asarray(vals, float)
++    n = len(v)
++    if n < 2:
++        return dict(n=n, mean=float(v.mean()) if n else np.nan, sd=np.nan, lo=np.nan, hi=np.nan)
++    sd = v.std(ddof=1)
++    hw = T95[n - 1] * sd / np.sqrt(n)
++    return dict(n=n, mean=float(v.mean()), sd=float(sd), lo=float(v.mean() - hw), hi=float(v.mean() + hw))
++
++
++def fmt(b, nd=4):
++    return f"{b['mean']:+.{nd}f} [{b['lo']:+.{nd}f},{b['hi']:+.{nd}f}] SD {b['sd']:.{nd}f} n={b['n']}"
++
++
++def main():
++    ap = argparse.ArgumentParser()
++    ap.add_argument("--dir", default="dumps")
++    ap.add_argument("--stage", default="post")
++    ap.add_argument("--arms", nargs="+", default=["strength", "reset", "merge", "lru"])
++    ap.add_argument("--seeds", nargs="+", type=int, default=[0, 1, 2, 3])
++    ap.add_argument("--exact", type=float, default=0.90)
++    ap.add_argument("--echo", type=float, default=0.95)
++    ap.add_argument("--floor_pct", type=float, default=95.0)
++    ap.add_argument("--n_boot", type=int, default=2000)
++    ap.add_argument("--json", default="")
++    ap.add_argument("--selftest", action="store_true")
++    a = ap.parse_args()
++    if a.selftest:
++        return selftest()
++
++    dumps = {}
++    for arm in a.arms:
++        for s in a.seeds:
++            p = os.path.join(a.dir, f"dump_{a.stage}_{arm}_s{s}.npz")
++            if os.path.exists(p):
++                dumps[(arm, s)] = load(p)
++            else:
++                print(f"[missing] {p}", file=sys.stderr)
++    have = sorted({s for (_, s) in dumps})
++    arms = [x for x in a.arms if any((x, s) in dumps for s in have)]
++    pp = {k: per_probe(D, a.exact, a.echo, a.floor_pct) for k, D in dumps.items()}
++    res = {}
++
++    # ---- integrity: same probes in every arm; same residency in strength/reset/merge
++    for s in have:
++        base = next((dumps[(x, s)] for x in arms if (x, s) in dumps), None)
++        for x in arms:
++            if (x, s) not in dumps:
++                continue
++            D = dumps[(x, s)]
++            assert D["D_Q"].shape == base["D_Q"].shape and np.allclose(D["D_Q"], base["D_Q"]), \
++                f"probe sets differ ({x}, seed {s})"
++        if ("strength", s) in dumps:
++            for x in ("reset", "merge"):
++                if (x, s) in dumps:
++                    assert np.array_equal(dumps[(x, s)]["D_res_probe"], dumps[("strength", s)]["D_res_probe"]), \
++                        f"victim choice differs between strength and {x} (seed {s}); the contrast is not paired"
++    print(f"# stage={a.stage} seeds={have} arms={arms}\n")
++    print("## 0. Regression anchors (compare with the printed [final] block of the same run)")
++    print("| arm | seed | n probes | mean cos(u0,z) | mean cos(u,z) sampled | CONTENT s0 | dF_b | dC_b | evicted frac |")
++    print("|---|---|---|---|---|---|---|---|---|")
++    for arm in arms:
++        for s in have:
++            if (arm, s) not in dumps:
++                continue
++            D = dumps[(arm, s)]
++            dF, dC = did(D["F_mem"], D["C_mem"], D["b"], D["delay"], D["margin"])
++            cont = (D["cos0_mem"] - D["cos0_shuf"]).mean()
++            print(f"| {arm} | {s} | {len(D['cl'])} | {D['cos0_mem'].mean():.4f} | {D['cos_mem'].mean():.4f} | "
++                  f"{cont:.4f} | {dF:+.4f} | {dC:+.4f} | {1 - D['D_res_probe'].mean():.3f} |")
++            res.setdefault("anchors", {})[f"{arm}_s{s}"] = dict(cos0=float(D['cos0_mem'].mean()), content0=float(cont),
++                                                                dF=float(dF), dC=float(dC))
++
++    print("\n## 1. Taxonomy composition (pooled over seeds; floor = null 95th pct of cue-residual cosine)")
++    strata = {"evicted": lambda D: ~D["D_res_probe"], "resident": lambda D: D["D_res_probe"],
++              "merge-host": lambda D: D["D_host_probe"] & D["D_res_probe"]}
++    for sname, sf in strata.items():
++        print(f"\n**{sname}**\n")
++        print("| arm | n | " + " | ".join(CLASSES) + " | mean own | mean gist(perp) | mean cue |")
++        print("|---|---|" + "---|" * (len(CLASSES) + 3))
++        for arm in arms:
++            cls, own, gist, cue = [], [], [], []
++            for s in have:
++                if (arm, s) not in dumps:
++                    continue
++                m = sf(dumps[(arm, s)])
++                P = pp[(arm, s)]
++                cls.append(P["cls"][m]); own.append(P["own"][m]); gist.append(P["gist"][m]); cue.append(P["cue"][m])
++            if not cls:
++                continue
++            cls, own, gist, cue = map(np.concatenate, (cls, own, gist, cue))
++            if len(cls) == 0:
++                continue
++            fr = [np.mean(cls == i) for i in range(len(CLASSES))]
++            print(f"| {arm} | {len(cls)} | " + " | ".join(f"{x:.3f}" for x in fr) +
++                  f" | {own.mean():.3f} | {gist.mean():+.3f} | {cue.mean():.3f} |")
++    print("\nfloors:", {f"{k[0]}_s{k[1]}": round(v['floor'], 3) for k, v in pp.items()})
++
++    # ---- paired contrasts
++    def metric(arm, s, name, mask):
++        P, D = pp[(arm, s)], dumps[(arm, s)]
++        m = mask(D)
++        if name in ("own", "cue", "gist", "own_perp", "rel_raw"):
++            return P[name][m], D["cl"][m]
++        if name.startswith("frac_"):
++            return (P["cls"][m] == CLASSES.index(name[5:])).astype(float), D["cl"][m]
++        if name == "content0":
++            return (D["cos0_mem"] - D["cos0_shuf"])[m], D["cl"][m]
++        raise KeyError(name)
++
++    allm = lambda D: np.ones(len(D["cl"]), bool)
++    contrasts = [
++        # (label, A, B, metric, stratum, registered direction)
++        # PRIMARY registered contrast uses the RAW cosine to the nearest resident related item: the cue is identical
++        # in every arm, so its contribution cancels in the paired difference. The cue-residual version is a robustness
++        # check only (it is unstable when the output is cue-echo and ||u_perp|| -> 0).
++        ("E1  gist (raw cos to r), EVICTED: merge - reset   [PRIMARY, registered: > 0]", "merge", "reset", "rel_raw", "evicted", ">0"),
++        ("E1b gist (cue-residual), EVICTED: merge - reset   [robustness]", "merge", "reset", "gist", "evicted", ">0"),
++        ("E1c P(gist class), EVICTED: merge - reset         [robustness]", "merge", "reset", "frac_gist", "evicted", ">0"),
++        ("E2  own cos, EVICTED: merge - reset", "merge", "reset", "own", "evicted", "report"),
++        ("E3  own cos, MERGE-HOST (cost of merging): merge - reset", "merge", "reset", "own", "merge-host", "<0"),
++        ("E4  own cos, ALL resident: merge - reset", "merge", "reset", "own", "resident", "report"),
++        ("G1  ghost: gist (raw) EVICTED: reset - strength", "reset", "strength", "rel_raw", "evicted", "report"),
++        ("G2  ghost: own cos EVICTED: reset - strength", "reset", "strength", "own", "evicted", "report"),
++        ("G3  ghost: own cos NEW items (resident): reset - strength", "reset", "strength", "own", "resident", "report"),
++        ("P1  as originally registered: gist (raw) EVICTED: merge - strength (confounded by ghost)", "merge", "strength", "rel_raw", "evicted", ">0"),
++        ("L1  CONTENT s0, ALL: strength - lru", "strength", "lru", "content0", "all", ">0"),
++        ("L2  own cos, ALL: strength - lru", "strength", "lru", "own", "all", "report"),
++    ]
++    strat2 = dict(strata, all=allm)
++    print("\n## 2. Paired contrasts (per-seed: home-book cluster bootstrap; across seeds: mean, SD(ddof=1), t95 CI)")
++    print("| contrast | across-seed | per-seed means | seeds with CI>0 / CI<0 |")
++    print("|---|---|---|---|")
++    for label, A, B, mname, sname, direction in contrasts:
++        if A not in arms or B not in arms:
++            continue
++        per, pos, neg, ok = [], 0, 0, True
++        for s in have:
++            if (A, s) not in dumps or (B, s) not in dumps:
++                ok = False
++                continue
++            xa, cla = metric(A, s, mname, strat2[sname])
++            xb, clb = metric(B, s, mname, strat2[sname])
++            if len(xa) != len(xb) or not np.array_equal(cla, clb):
++                # strata can differ between arms only for lru (different residency); fall back to all-probe pairing
++                xa, cla = metric(A, s, mname, allm); xb, clb = metric(B, s, mname, allm)
++            if len(xa) < 5:
++                continue
++            m, lo, hi = cluster_ci(xa - xb, cla, a.n_boot)
++            per.append(m); pos += lo > 0; neg += hi < 0
++        if len(per) >= 2:
++            b = seed_band(per)
++            verdict = ""
++            if direction == ">0":
++                verdict = "PASS" if b["lo"] > 0 else "FAIL"
++            elif direction == "<0":
++                verdict = "PASS" if b["hi"] < 0 else "FAIL"
++            print(f"| {label} | {fmt(b)} {verdict} | " + ", ".join(f"{x:+.4f}" for x in per) + f" | {pos} / {neg} |")
++            res.setdefault("contrasts", {})[label] = dict(band=b, per_seed=per, verdict=verdict)
++    print("\nDecision rule (pre-register BEFORE running): a '>0'/'<0' contrast passes iff the across-seed t95 CI "
++          "(df = n-1) excludes 0 in the stated direction. Per-seed cluster CIs are reported but are conditional on "
++          "the 30 fixed eval books; they do not replace the across-seed interval.")
++    if a.json:
++        json.dump(res, open(a.json, "w"), indent=1, default=float)
++
++
++# ------------------------------------------------------------------ self-test on synthetic dumps
++def _synth(dirpath, seeds=(0, 1, 2, 3), n=420, d=96, plant=True):
++    rng = np.random.default_rng(0)
++    for s in seeds:
++        r = np.random.default_rng(100 + s)
++        cl = r.integers(0, 30, n)
++        Z = unit(r.standard_normal((n, d)))
++        rel = unit(0.55 * Z + r.standard_normal((n, d)) * 0.8 / np.sqrt(d) * np.sqrt(d) / np.sqrt(d))   # related item
++        Q = unit(0.79 * Z + 0.61 * unit(perp(r.standard_normal((n, d)), Z)))
++        ZN = unit(r.standard_normal((64, d)))
++        res = r.random(n) > 0.22
++        host = np.zeros(n, bool)
++        host[res] = r.random(res.sum()) < 0.25
++        base = dict(cl=cl, delay=r.integers(0, 40, n), margin=r.uniform(0.1, 0.5, n), b=r.uniform(0.1, 2, n),
++                    w=r.uniform(0.1, 5, n), D_Q=Q, D_ZT=Z, D_ZR_res=rel, D_ZR_any=rel, D_ZN=ZN,
++                    D_res_probe=res, D_host_probe=host, D_t_idx=r.integers(0, 40, n))
++        for arm in ("strength", "reset", "merge", "lru"):
++            # outputs: resident -> near own; evicted -> mostly cue-echo, with arm-specific gist pull
++            g = {"strength": 0.10, "reset": 0.10, "merge": 0.35 if plant else 0.10, "lru": 0.10}[arm]
++            noise = unit(r.standard_normal((n, d)))
++            U0 = np.where(res[:, None], unit(0.93 * Z + 0.25 * noise),
++                          unit(0.95 * Q + g * rel + 0.10 * noise))
++            hostpen = (arm == "merge" and plant)
++            U0 = np.where((host & res)[:, None] & hostpen, unit(0.80 * Z + 0.5 * rel + 0.2 * noise), U0)
++            D = dict(base)
++            D.update(D_U0=U0, D_U=U0, cos0_mem=(U0 * Z).sum(-1), cos_mem=(U0 * Z).sum(-1) - 0.03,
++                     cos0_shuf=0.2 + 0.05 * r.standard_normal(n), F_mem=r.standard_normal(n) * .1 + .2,
++                     C_mem=r.standard_normal(n) * .1 + .1)
++            np.savez_compressed(os.path.join(dirpath, f"dump_post_{arm}_s{s}.npz"), **D)
++
++
++def selftest():
++    # (1) planted effect must be recovered, (2) null must not be.
++    for plant in (True, False):
++        with tempfile.TemporaryDirectory() as td:
++            _synth(td, plant=plant)
++            sys.argv = ["x", "--dir", td, "--stage", "post", "--n_boot", "400", "--json", os.path.join(td, "o.json")]
++            print(f"\n######## SELFTEST plant={plant} ########")
++            main()
++            out = json.load(open(os.path.join(td, "o.json")))
++            c = out["contrasts"]
++            e1 = [v for k, v in c.items() if k.startswith("E1  ")][0]
++            e3 = [v for k, v in c.items() if k.startswith("E3 ")][0]
++            if plant:
++                assert e1["verdict"] == "PASS" and e3["verdict"] == "PASS", (e1, e3)
++            else:
++                assert e1["verdict"] == "FAIL", e1
++    print("\nSELFTEST OK: planted gist effect recovered; null correctly not recovered.")
++
++
++if __name__ == "__main__":
++    main()
+diff --git a/cfmmem.py b/cfmmem.py
+index 5fa98fd..d370096 100644
+--- a/cfmmem.py
++++ b/cfmmem.py
+@@ -516,6 +516,32 @@ def oracle_state(model, z, mode="single"):
+     return z.unsqueeze(1) if pad is None else torch.cat([z.unsqueeze(1), pad], 1)
+ 
+ # ---------------------------------------------------------------- one episode
++def _evict_rewrite(model, W, kmin, full, strength, owner, hosted, pol):
++    """Closing-release (default OFF): eval-only eviction policies. 'strength' (the default)
++    never reaches this function. 'reset' = victim row returned to its anchor before the new write
++    (removes the ghost of the evicted item). 'merge' = reset + the victim row is first slerped into
++    its most-cosine-similar surviving row with phi = s_v/(s_v+s_h) (zero free parameters)."""
++    B = W.shape[0]
++    ar = torch.arange(B, device=W.device)
++    W = W.clone()
++    if pol == "merge":
++        Wn = F.normalize(W, dim=-1)
++        uv = Wn[ar, kmin]
++        c = torch.einsum("bkd,bd->bk", Wn, uv)
++        c[ar, kmin] = -2.0
++        host = c.argmax(-1)
++        uh = Wn[ar, host]
++        om = torch.acos(c[ar, host].clamp(-1 + 1e-6, 1 - 1e-6))
++        sv, sh = strength[ar, kmin], strength[ar, host]
++        phi = sv / (sv + sh).clamp_min(1e-9)
++        sn = torch.sin(om).clamp_min(1e-6)
++        mrg = (torch.sin((1 - phi) * om) / sn).unsqueeze(-1) * uh + (torch.sin(phi * om) / sn).unsqueeze(-1) * uv
++        mrg = F.normalize(mrg, dim=-1) * model.cap_c
++        W[ar[full], host[full]] = mrg[full]
++        hosted[ar[full], owner[ar[full], host[full]]] = True
++    W[ar[full], kmin[full]] = F.normalize(model.W_init.detach()[kmin[full]], dim=-1) * model.cap_c
++    return W
++
+ def run_episode(model, bt, L, label, grad, memory=True, m_tok=1,
+                 cond_where="write", cond_eps=0.1, p_early=0.5, want_store=False):
+     Z, Zc = bt["Z"], bt["Zc"]
+@@ -531,6 +557,7 @@ def run_episode(model, bt, L, label, grad, memory=True, m_tok=1,
+     strength = torch.zeros(B, model.K, device=Z.device) if track else None
+     slot_s = torch.zeros(B, model.K, device=Z.device) if track else None
+     owner = torch.full((B, model.K), -1, dtype=torch.long, device=Z.device) if track else None
++    hosted = torch.zeros(B, T, dtype=torch.bool, device=Z.device) if track else None   # closing: merge-host flag
+     raw, disp, last, cbars, stores = [], [], None, [], []
+     _tsc = []
+     stats = {"bite": [], "hit": [], "raw": [], "ang": [], "rad": [],
+@@ -552,7 +579,11 @@ def run_episode(model, bt, L, label, grad, memory=True, m_tok=1,
+         if track:
+             full = occ.all(-1)                                # F41: evict weakest when full
+             if bool(full.any()):
+-                kmin = strength.argmin(-1)
++                pol = getattr(model, "evict_policy", "strength")      # default == previous behaviour
++                kmin = owner.argmin(-1) if pol == "lru" else strength.argmin(-1)
++                if pol in ("reset", "merge"):
++                    assert not grad, "--evict_policy reset/merge is eval-time only (use adv.py to adapt)"
++                    W = _evict_rewrite(model, W, kmin, full, strength, owner, hosted, pol)
+                 occ[full, kmin[full]] = False
+                 owner[full, kmin[full]] = -1          # F42: evicted item loses residency
+             occ_prev = occ.clone()
+@@ -624,7 +655,8 @@ def run_episode(model, bt, L, label, grad, memory=True, m_tok=1,
+                    ang=mean(stats["ang"]), rad=mean(stats["rad"]),
+                    n50=mean(stats["n50"]), n90=mean(stats["n90"]),
+                    ggate=mean(stats["ggate"]), nrows=nrows,
+-                   cbar=cbar, store=mean(stores), last=last, resident=resident)
++                   cbar=cbar, store=mean(stores), last=last, resident=resident,
++                   hosted=hosted if track else None)
+ 
+ # ---------------------------------------------------------------- losses
+ def probe_meta(bt, w_item, w_abs=1.0):
+@@ -834,6 +866,36 @@ def teacher_state_sel(model, Z, w=None, mode="recent"):
+     idx = w.topk(model.K, dim=1).indices.sort(dim=1).values
+     return torch.gather(Z, 1, idx.unsqueeze(-1).expand(-1, -1, d))
+ 
++@torch.no_grad()
++def _collect_dump(R, model, ep, bt, info, q, z, ab, keep, u, u0, bi, dev):
++    """Closing-release (default OFF; only when args.dump_probes). Per-probe vectors for the
++    gist/intrusion taxonomy. Draws NO global RNG (null set uses a private generator)."""
++    B, P, d = bt["q"].shape
++    T = bt["Z"].shape[1]
++    ti = bt["t_idx"].clamp_min(0)
++    Zn = F.normalize(bt["Z"], dim=-1)
++    zt = Zn.gather(1, ti.unsqueeze(-1).expand(-1, -1, d))
++    sim = torch.einsum("bpd,btd->bpt", zt, Zn).masked_fill(F.one_hot(ti, T).bool(), -2.0)
++    res = info.get("resident")
++    res = torch.ones(B, T, dtype=torch.bool, device=dev) if res is None else res
++    hst = info.get("hosted")
++    hst = torch.zeros(B, T, dtype=torch.bool, device=dev) if hst is None else hst
++    j_any = sim.argmax(-1)
++    j_res = sim.masked_fill(~res.unsqueeze(1), -2.0).argmax(-1)
++    take = lambda j: Zn.gather(1, j.unsqueeze(-1).expand(-1, -1, d)).reshape(B * P, d)
++    items = dict(U=u, U0=u0, Q=q, ZT=F.normalize(z, dim=-1),
++                 ZR_any=take(j_any), ZR_res=take(j_res),
++                 res_probe=res.gather(1, ti).reshape(-1), host_probe=hst.gather(1, ti).reshape(-1),
++                 t_idx=bt["t_idx"].reshape(-1))
++    for k, v in items.items():
++        R.setdefault("D_" + k, []).append(v[keep])
++    R.setdefault("A_U", []).append(u[ab]); R.setdefault("A_U0", []).append(u0[ab])
++    R.setdefault("A_Q", []).append(q[ab])
++    if bi == 0:                                    # null set: 64 random corpus passages, private RNG
++        g = torch.Generator().manual_seed(4242)
++        idx = torch.randint(ep.z.shape[0], (64,), generator=g)
++        R["D_ZN"] = [F.normalize(ep.z[idx].to(dev), dim=-1)]
++
+ # ---------------------------------------------------------------- evaluation
+ @torch.no_grad()
+ def evaluate(model, ep, args, dev, n_batches=8, n_xi=4, m_min=0.1):
+@@ -841,6 +903,7 @@ def evaluate(model, ep, args, dev, n_batches=8, n_xi=4, m_min=0.1):
+     grid = torch.tensor([.06, .19, .31, .44, .56, .69, .81, .94], device=dev)
+     lo, hi = grid <= .25, grid >= .75
+     heur_audit = getattr(args, "heur_audit", False) and not args.no_memory
++    dump = bool(getattr(args, "dump_probes", ""))
+     names = ("mem", "abl", "shuf", "teach") + (("heur",) if heur_audit else ())
+     R = {k: [] for k in ("cos_q", "seg", "delay", "margin", "b", "cl",
+                          "absent_cos", "absent_cos0", "attn", "K")}
+@@ -887,6 +950,8 @@ def evaluate(model, ep, args, dev, n_batches=8, n_xi=4, m_min=0.1):
+             R["cos_" + c].append((u * z).sum(-1)[keep]); R["cos0_" + c].append((u0 * z).sum(-1)[keep])
+             if c == "mem":
+                 R["absent_cos"].append((u * q).sum(-1)[ab]); R["absent_cos0"].append((u0 * q).sum(-1)[ab])
++                if dump:
++                    _collect_dump(R, model, ep, bt, info, q, z, ab, keep, u, u0, bi, dev)
+         R["cos_q"].append((q * z).sum(-1)[keep])
+         R["seg"].append(torch.arange(P, device=dev).expand(B, P).reshape(-1)[keep])
+         R["delay"].append(bt["delay"].reshape(-1)[keep])
+@@ -1151,6 +1216,11 @@ def main():
+     ap.add_argument("--save_all", action="store_true")
+     ap.add_argument("--load", default="")
+     ap.add_argument("--seed", type=int, default=0)
++    ap.add_argument("--evict_policy", choices=["strength", "lru", "reset", "merge"], default="strength",
++                    help="closing release, eval-time: strength = unchanged default; lru = oldest write; "
++                         "reset = strength victim, row reset to anchor; merge = reset + slerp victim into nearest survivor")
++    ap.add_argument("--dump_probes", default="",
++                    help="closing release: write per-probe vectors/flags of the FINAL eval to this .npz")
+     args = ap.parse_args()
+     assert args.P <= args.T0 <= args.T
+     assert args.T <= args.K or (args.tau0 > 0 and args.alloc in ("excl", "anchor")), \
+@@ -1233,13 +1303,16 @@ def main():
+           f"lr_w {args.lr_w} ramp {args.lr_warm_ramp} p_early {args.p_early} "
+           f"| warm {args.warm_steps} p_teach {args.p_teach}->{args.p_teach_min} "
+           f"over {args.teach_steps} | cbar_mid {cbar_mid:.1f} rank1_mid {rank1_mid:.3f} "
+-          f"| device {dev} | train books {len(tr.books)}, eval books {len(ev.books)}")
++          f"| device {dev} | train books {len(tr.books)}, eval books {len(ev.books)} "
++          f"| p_uniform {args.p_uniform} tau_r {args.tau_r} decay_s {args.decay_s} strength_s {args.strength_s} "
++          f"teacher_sel {args.teacher_sel} evict_policy {args.evict_policy} sigma_eval {args.sigma} seed {args.seed}")
+ 
+     model.theta_grade = args.theta_grade
+     model.grade_center = args.grade_center
+     model.grade_norm = args.grade_norm
+     model.surprise_src = args.surprise_src
+     model.x0_mode = args.x0_mode
++    model.evict_policy = args.evict_policy
+     model.p_uniform = args.p_uniform
+     cbar_ema = cbar_ref
+     rank1_ema = rank1_ref
+@@ -1390,7 +1463,12 @@ def main():
+             if args.save and args.save_all:
+                 torch.save({"model": model.state_dict(), "args": vars(args), "step": step},
+                            f"{args.save}.{step}")
+-    report(eval_fixed(model, ev, args, dev), args.P, "final", args.match_db, args.n_boot)
++    Rf = eval_fixed(model, ev, args, dev)
++    report(Rf, args.P, "final", args.match_db, args.n_boot)
++    if args.dump_probes:
++        import numpy as np
++        np.savez_compressed(args.dump_probes, **{k: v.detach().cpu().numpy() for k, v in Rf.items()})
++        print(f"dumped {len(Rf)} arrays -> {args.dump_probes}")
+     okf = (cbar_ema < cbar_mid) and (rank1_ema < rank1_mid)
+     print(f"  [RANK FINAL] cbar_ema {cbar_ema:.1f} < {cbar_mid:.1f} "
+           f"and rank1_ema {rank1_ema:.3f} < {rank1_mid:.3f}  ->  {'PASS' if okf else 'FAIL'}")
+diff --git a/ckpt_args.py b/ckpt_args.py
+new file mode 100644
+index 0000000..96fd143
+--- /dev/null
++++ b/ckpt_args.py
+@@ -0,0 +1,26 @@
++#!/usr/bin/env python3
++"""ckpt_args.py -- dump the args every checkpoint was actually trained with (run with torch, CPU).
++
++  python ckpt_args.py ck_A_s?.pt ck_B_base_s?.pt ck_B_s?.pt ck_p29_*.pt > ckpt_manifest.json
++
++Why: the v1.0.0 log header did not print --p_uniform / --strength_s / --decay_s, so logs alone cannot tell
++whether the 'n=4 Model A' band is tilted-t (default --p_uniform 0.2) or uniform-t, nor whether the 'LRU' control
++had strength_s=0 AND decay_s=0 (pure recency) or only strength_s=0 (tau still depends on surprise).
++adv.py checkpoints carry only adv.py's args (no alloc/writer/S_w/sigma...): that is expected.
++"""
++import hashlib, json, os, sys
++import torch
++
++KEYS = ["p_uniform", "strength_s", "decay_s", "tau0", "tau_r", "theta_write", "theta_grade", "surprise_src",
++        "alloc", "writer", "T", "K", "steps", "seed", "lam_cor", "cor_flat", "lam_adv", "h0", "eval_every",
++        "fixed_eval", "teacher_sel", "load"]
++out = {}
++for p in sys.argv[1:]:
++    ck = torch.load(p, map_location="cpu", weights_only=False)
++    a = ck.get("args", {})
++    h = hashlib.sha256(open(p, "rb").read()).hexdigest()
++    out[os.path.basename(p)] = dict(step=ck.get("step"), size=os.path.getsize(p), sha256=h,
++                                    has_s_ema="s_ema" in ck["model"],
++                                    s_ema=float(ck["model"]["s_ema"]) if "s_ema" in ck["model"] else None,
++                                    args={k: a.get(k, "<absent>") for k in KEYS}, n_args=len(a))
++print(json.dumps(out, indent=1, default=str))
+diff --git a/package_release.sh b/package_release.sh
+new file mode 100755
+index 0000000..db818a9
+--- /dev/null
++++ b/package_release.sh
+@@ -0,0 +1,22 @@
++#!/usr/bin/env bash
++# package_release.sh <tag>   -- assemble release assets + SHA256SUMS. Run after RUNBOOK steps 0-3 and a clean `git status`.
++# GitHub allows 2 GiB per asset: checkpoints are split per model family.
++set -euo pipefail
++TAG=${1:?usage: package_release.sh vX.Y.Z}
++OUT=release_$TAG; mkdir -p "$OUT"
++git rev-parse HEAD > "$OUT/GIT_COMMIT.txt"
++{ python -V; python -c "import torch,sys;print('torch',torch.__version__,'cuda',torch.version.cuda, 'gpu', torch.cuda.get_device_name(0) if torch.cuda.is_available() else 'cpu')"
++  pip freeze; nvidia-smi --query-gpu=name,driver_version --format=csv 2>/dev/null || true; } > "$OUT/ENV.txt"
++python probe_hash.py --cache gut_minilm.pt > "$OUT/probe_hash.txt"
++python ckpt_args.py $(ls ck_*.pt | grep -v '\.pt\.[0-9]') > "$OUT/ckpt_manifest.json"     # final checkpoints only
++# the embedding cache is NOT reproducible from a recipe (HF dataset + encoder revisions are unpinned, fp16 / device
++# differences): ship the file itself and its hash; prep() is documentation.
++cp gut_minilm.pt "$OUT/gut_minilm.pt"
++tar czf "$OUT/ckpt_modelA.tgz" ck_A_s?.pt ck_A_post_s?.pt
++tar czf "$OUT/ckpt_modelB.tgz" ck_B_base_s?.pt ck_B_s?.pt
++ls ck_B_adapt_*.pt >/dev/null 2>&1 && tar czf "$OUT/ckpt_adapt.tgz" ck_B_adapt_*.pt || true
++tar czf "$OUT/logs.tgz" *.log logs summaries 2>/dev/null || tar czf "$OUT/logs.tgz" *.log logs
++tar czf "$OUT/dumps.tgz" dumps bridge_*.md bridge_*.json band_*.md 2>/dev/null || true
++cp README.md RUNBOOK.md CLOSING.md "$OUT/"
++( cd "$OUT" && sha256sum * > SHA256SUMS )
++echo "assets in $OUT/ ; attach to the GitHub release for $TAG (Zenodo-link the repo for a DOI)"
+diff --git a/paired.py b/paired.py
+index c3efe35..d9f9dd3 100644
+--- a/paired.py
++++ b/paired.py
+@@ -7,6 +7,9 @@ dev = "cuda" if torch.cuda.is_available() else "cpu"
+ def load(path):
+     ck = torch.load(path, map_location=dev, weights_only=False)
+     a = types.SimpleNamespace(**ck["args"])
++    if not hasattr(a, "S_w"):
++        sys.exit(f"{path}: adv.py checkpoint (no model args). Score it with cfmmem.py --load ... --steps 0 "
++                 f"(see README s11) or bridge_analyze.py; paired.py cannot rebuild its model.")
+     torch.manual_seed(a.seed)
+     m = M.CFMMEM(K=a.K, S_w=a.S_w, S_r=a.S_r, kappa=a.kappa, sigma=a.sigma,
+                  cap_c=a.cap_c, cap_mode=a.cap_mode, tangent=not a.no_tangent,
+@@ -17,6 +20,12 @@ def load(path):
+                  decay_cap=a.decay_cap, w_abs=getattr(a, "w_abs", 1.0),
+                  strength_s=getattr(a, "strength_s", 1.0)).to(dev)
+     m.load_state_dict(ck["model"], strict=False); m.eval()
++    # v1.1 fix: main() sets these AFTER construction; omitting them silently evaluates novelty-trained checkpoints
++    # with READER surprise (different eviction decisions) and tau_r=10.
++    m.surprise_src = getattr(a, "surprise_src", "reader"); m.x0_mode = getattr(a, "x0_mode", "ambient")
++    m.p_uniform = getattr(a, "p_uniform", 0.2); m.theta_grade = getattr(a, "theta_grade", 0.0)
++    m.grade_center = getattr(a, "grade_center", False); m.grade_norm = getattr(a, "grade_norm", False)
++    m.tau_r = getattr(a, "tau_r", 10.0); m.evict_policy = getattr(a, "evict_policy", "strength")
+     a.heur_audit = False
+     return m, a
+ 
+diff --git a/probe_hash.py b/probe_hash.py
+new file mode 100644
+index 0000000..d6b2fba
+--- /dev/null
++++ b/probe_hash.py
+@@ -0,0 +1,44 @@
++#!/usr/bin/env python3
++"""probe_hash.py -- pin the fixed-eval probe set (run with torch; CPU only, ~seconds).
++
++  python probe_hash.py --cache gut_minilm.pt            # T=20 and T=40
++Reproduces the eval episode stream exactly as cfmmem.py main()/eval_fixed do: held-out books (book id % 10 == 0),
++Random(999), 8 batches x B=16, then hashes the raw bytes of every probe tensor. Also prints the margin>=0.1 count,
++which must equal the README's 410 (T=20) / 397 (T=40) -- that is the cross-check that this script sees the same set.
++The hash depends on: the cache file bytes, Python's random algorithms (record python version), torch dtype handling.
++"""
++import argparse, copy, hashlib, platform, random, sys
++import torch
++from cfmmem_data import Episodes
++
++def sha256_file(p, blk=1 << 20):
++    h = hashlib.sha256()
++    with open(p, "rb") as f:
++        for b in iter(lambda: f.read(blk), b""):
++            h.update(b)
++    return h.hexdigest()
++
++def probe_hash(cache, T, P=4, B=16, n_batches=8, m_min=0.1):
++    tr = Episodes(cache, T=T, n_probe=P, sigma_cue=0.0, seed=0)
++    ev = copy.copy(tr)
++    held = {b for b in tr.books if b % 10 == 0}
++    ev.books, ev.big = [b for b in tr.books if b in held], [b for b in tr.big if b in held]
++    random.seed(999); torch.manual_seed(999)
++    ev.rng, ev.g = random.Random(999), torch.Generator().manual_seed(999)
++    h = hashlib.sha256(); kept = absent = 0
++    for _ in range(n_batches):
++        bt = ev.batch(B)
++        for k in ("Z", "Zc", "q", "z", "absent", "t_idx", "delay", "margin", "home"):
++            v = bt[k].contiguous()
++            h.update(k.encode()); h.update(str(tuple(v.shape)).encode()); h.update(v.numpy().tobytes())
++        kept += int((bt["margin"] >= m_min).sum()); absent += int(bt["absent"].sum())
++    return h.hexdigest(), kept, absent
++
++if __name__ == "__main__":
++    ap = argparse.ArgumentParser(); ap.add_argument("--cache", default="gut_minilm.pt")
++    a = ap.parse_args()
++    print(f"python {platform.python_version()} torch {torch.__version__}")
++    print(f"cache sha256 {sha256_file(a.cache)}")
++    for T in (20, 40):
++        h, kept, ab = probe_hash(a.cache, T)
++        print(f"T={T:2d}  probes(margin>=0.1)={kept}  absent={ab}  probe-set sha256 {h}")

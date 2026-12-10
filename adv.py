@@ -33,6 +33,17 @@ def quint(w, c, ct):
         g = c[m]-ct[m]; out.append(f"q{k+1}:{g.mean():+.3f}/{g.std():.3f}")
     return " ".join(out)
 
+def sub_evicted(bt, info):
+    """cfmmem.py stage-1 convention: an evicted item's probe targets the cue and counts as absent."""
+    if info.get("resident") is None:
+        return bt
+    ti = bt["t_idx"]
+    evic = (ti >= 0) & ~info["resident"].gather(1, ti.clamp_min(0))
+    bt = dict(bt)
+    bt["z"] = torch.where(evic.unsqueeze(-1), bt["q"], bt["z"])
+    bt["absent"] = bt["absent"] | evic
+    return bt
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--cache", default="gut_minilm.pt"); ap.add_argument("--load", required=True)
@@ -52,12 +63,22 @@ def main():
     ap.add_argument("--grade_center", action="store_true")
     ap.add_argument("--grade_norm", action="store_true")
     ap.add_argument("--surprise_src", choices=["reader","novelty"], default="reader")
-    ap.add_argument("--save", default="ck_adv.pt"); a = ap.parse_args()
+    ap.add_argument("--save", default="ck_adv.pt")
+    ap.add_argument("--sel_seed", type=int, default=999,
+                    help="seed of the save-best selection probes. 999 (default) == the final report set, i.e. "
+                         "selection on the test probes (bit-identical to v1.0.0); use 998 for a separate selection set")
+    ap.add_argument("--evict_policy", choices=["strength", "lru", "reset", "merge"], default="strength",
+                    help="closing release: policy used for T>K states while adapting the reader")
+    ap.add_argument("--evict_aware", action="store_true",
+                    help="closing release: evicted probes get target=cue and count as absent (as in cfmmem.py stage 1). "
+                         "Default OFF = v1.0.0 behaviour (reader is trained to retrieve items that are no longer resident)")
+    a = ap.parse_args()
     dev = "cuda" if torch.cuda.is_available() else "cpu"; torch.manual_seed(a.seed)
     m = M.CFMMEM(K=a.K, S_r=6, theta_write=a.theta_write, alloc="anchor",
                  writer_mode="heur", p_uniform=1.0).to(dev)
     m.load_state_dict(torch.load(a.load, map_location=dev, weights_only=False)["model"], strict=False)
     m.tau0 = a.tau0; m.decay_s = a.decay_s
+    m.evict_policy = a.evict_policy
     assert a.T <= a.K or a.tau0 > 0, 'T>K requires --tau0>0 for eviction'
     m.theta_grade = a.theta_grade; m.grade_center = a.grade_center
     m.grade_norm = a.grade_norm; m.surprise_src = a.surprise_src
@@ -76,6 +97,8 @@ def main():
     for step in range(1, a.steps+1):
         bt = M.to_dev(tr.batch(a.B), dev)
         W, info = M.run_episode(m, bt, 6, "full", grad=False, memory=True)
+        if a.evict_aware:
+            bt = sub_evicted(bt, info)
         q, z, ab, w = M.probe_meta(bt, info["w"])
         We = M.expand_state(W, bt["q"].shape[0], bt["q"].shape[1])
         x0 = m.x0_of(q); imp = (w/5.0).clamp(0,1)
@@ -111,12 +134,14 @@ def main():
                 dz, du = D(z,q).mean().item(), D(u.detach(),q).mean().item()
             m.eval(); st_py = random.getstate()
             with torch.no_grad(), torch.random.fork_rng(devices=[dev] if dev=="cuda" else []):
-                random.seed(999); torch.manual_seed(999)
-                ev.rng = random.Random(999); ev.g = torch.Generator().manual_seed(999)
+                random.seed(a.sel_seed); torch.manual_seed(a.sel_seed)
+                ev.rng = random.Random(a.sel_seed); ev.g = torch.Generator().manual_seed(a.sel_seed)
                 ds,cs,ct,ws = [],[],[],[]
                 for _ in range(4):
                     b2 = M.to_dev(ev.batch(a.B), dev)
                     W2,i2 = M.run_episode(m,b2,6,"full",grad=False,memory=True)
+                    if a.evict_aware:
+                        b2 = sub_evicted(b2, i2)
                     q2,z2,_,w2 = M.probe_meta(b2,i2["w"])
                     kp = b2["margin"].reshape(-1) >= 0.1
                     W2e = M.expand_state(W2,b2["q"].shape[0],b2["q"].shape[1])[kp]

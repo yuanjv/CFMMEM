@@ -7,6 +7,9 @@ dev = "cuda" if torch.cuda.is_available() else "cpu"
 def load(path):
     ck = torch.load(path, map_location=dev, weights_only=False)
     a = types.SimpleNamespace(**ck["args"])
+    if not hasattr(a, "S_w"):
+        sys.exit(f"{path}: adv.py checkpoint (no model args). Score it with cfmmem.py --load ... --steps 0 "
+                 f"(see README s11) or bridge_analyze.py; paired.py cannot rebuild its model.")
     torch.manual_seed(a.seed)
     m = M.CFMMEM(K=a.K, S_w=a.S_w, S_r=a.S_r, kappa=a.kappa, sigma=a.sigma,
                  cap_c=a.cap_c, cap_mode=a.cap_mode, tangent=not a.no_tangent,
@@ -17,6 +20,12 @@ def load(path):
                  decay_cap=a.decay_cap, w_abs=getattr(a, "w_abs", 1.0),
                  strength_s=getattr(a, "strength_s", 1.0)).to(dev)
     m.load_state_dict(ck["model"], strict=False); m.eval()
+    # v1.1 fix: main() sets these AFTER construction; omitting them silently evaluates novelty-trained checkpoints
+    # with READER surprise (different eviction decisions) and tau_r=10.
+    m.surprise_src = getattr(a, "surprise_src", "reader"); m.x0_mode = getattr(a, "x0_mode", "ambient")
+    m.p_uniform = getattr(a, "p_uniform", 0.2); m.theta_grade = getattr(a, "theta_grade", 0.0)
+    m.grade_center = getattr(a, "grade_center", False); m.grade_norm = getattr(a, "grade_norm", False)
+    m.tau_r = getattr(a, "tau_r", 10.0); m.evict_policy = getattr(a, "evict_policy", "strength")
     a.heur_audit = False
     return m, a
 

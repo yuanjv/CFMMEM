@@ -58,9 +58,9 @@ Teacher (perfect slots) σ0 = 0.985 → Model A is **0.005 from the ceiling**. G
 |---|---|---|---|---|---|---|---|---|
 | floor θ1.0, novelty, τ₀120 | 12k | 0.871 | +0.028 | 0.0731 ± 0.0002 | 0.86 | 0.982 | +0.090 | **4** |
 | **+ flat correntropy** | 12k+3k | **0.916** | **+0.100 ± 0.002** | **0.1237 ± 0.001** | **1.04** | **0.956** | **+0.120** | **4** |
-| same, τ-aligned oracle scoring | eval-only | — | — | 0.1239 | **0.988 ± 0.013** | — | — | 3 |
+| same, τ-aligned oracle scoring | eval-only | — | — | 0.1239 | **0.988** (SD 0.016; t95 [0.949, 1.027]) | — | — | 3 |
 
-The online causal eviction policy reaches **98.8% of an offline oracle that sees the whole episode**.
+Against the τ-aligned offline importance oracle (which sees the whole episode and ranks by the scoring formula `w`), CONTENT/HEADROOM is **0.988** (n=3, SD 0.016, 95% t-interval [0.949, 1.027] — it includes 1.0). The ratio is a CONTENT/HEADROOM quotient, not a bounded fraction of an optimum (it exceeds 1 in the T≤K runs).
 
 Three facts summarize the release:
 
@@ -207,6 +207,8 @@ $$w_i = (\varepsilon+s_i)\big(\varepsilon + e^{-\delta_i/\tau_r}\big), \quad \de
 **Retention strength** (eviction policy):
 $$\text{strength}_i = (1+s_i)\,e^{-\text{age}_i/\tau_i}, \qquad \tau_i = \tau_0(1+\text{decay\_s}\cdot s_i)$$
 
+*(As implemented, the `s_i` inside `strength` and `τ_i` is the normalized, ε-shifted surprise `b_i = ε + s_i/s_ema`, where `s_ema` is a running mean stored in the checkpoint buffer; the eviction policy is therefore "zero-parameter" only given that frozen statistic. `--strength_s 0` alone is NOT pure LRU: `τ_i` still depends on surprise unless `--decay_s 0` too. The release's `--evict_policy lru` evicts the oldest write and is pure recency.)*
+
 These are **different objectives when τ_r ≠ τ₀**. At δ=39: `e^{−39/10} = 0.020` vs `e^{−39/120} = 0.72`. With defaults the *scorer* is recency-dominated and the *policy* is surprise-dominated. Any oracle built from `w` must have `τ_r` aligned to `τ₀` before `mem − oracle` reads as a policy gap.
 
 ---
@@ -227,7 +229,7 @@ Since `tanh(8) ≈ 0.999998`, each substep takes essentially the full `t_max`, s
 
 Logged `n/tmax ≈ 8` and `ggate ≈ 0` in these runs is **by design** (gate-saturating write), not pathology.
 
-**Achievable fidelity.** Anchor allocation starts at angle `α_0 = arccos(cos(z, anchor))`. For m free anchors in d dimensions, random-projection theory gives `E[max cos] ≈ √(2 ln m)/√d`; with m≈22, d=384 this is ≈0.10, so `α_0 ≈ 1.471` rad. After rotating θ toward z:
+**Achievable fidelity.** Anchor allocation starts at angle `α_0 = arccos(cos(z, anchor))`. For m free anchors in d dimensions, the expected maximum of m random cosines is `E[max cos] ≈ 0.10` for m≈22, d=384 (simulated, 2×10⁴ draws: 0.097), so `α_0 ≈ 1.47` rad. (The asymptotic bound `√(2 ln m)/√d` gives 0.127 here — it is loose at small m and should not be quoted as the estimate.) After rotating θ toward z:
 
 $$\cos(W_k,z) = \cos(\alpha_0 - \theta)$$
 
@@ -297,7 +299,7 @@ The flow-matching term is a **faithfulness anchor**; the distillation term ties 
 |---|---|---|
 | 0.1 | 0.145 | **0.156** |
 | 1.0 | 0.008 | 0.046 |
-| 5.0 | 2×10⁻⁷ | **0.040** |
+| 5.0 | 2×10⁻⁸ | **0.040** |
 
 The most important items received **4× less early-t training** — and `t≈0` is where the reader decides whether to consult memory. Symptom: padding attention 0.196 at t=.15 vs ~0.000 at t=.85. Fix: `--p_uniform 1.0`. Importance weights the **loss**; uniform sampling covers the **field**.
 
@@ -319,6 +321,8 @@ The most important items received **4× less early-t training** — and `t≈0` 
 
 **Four read states.** `mem` (written W), `abl` (W_init), `shuf` (another episode's W), `teach` (perfect slots). Optional fifth: `heur` (the floor, RNG-forked).
 
+**Interval conventions.** A bare `±` over seeds is the sample SD (ddof=1); a 95% interval over n=4 seeds is ±3.18·SD/√n = ±1.59·SD and is labelled `t95`. Bootstrap CIs on a single run are over the 30 fixed eval books and are conditional on them; they do not measure seed variance. `band.py` generates the banded tables from logs.
+
 **Paired contrasts**, home-book-clustered bootstrap 2000×, common random numbers so states share noise draws:
 
 $$\text{GENERIC} = \cos_{\text{mem}}-\cos_{\text{abl}},\quad \text{CONTENT} = \cos_{\text{mem}}-\cos_{\text{shuf}},\quad \text{HEADROOM} = \cos_{\text{teach}}-\cos_{\text{abl}}$$
@@ -331,7 +335,7 @@ $$\text{GENERIC} = \cos_{\text{mem}}-\cos_{\text{abl}},\quad \text{CONTENT} = \c
 
 **Read-start accounting.** `cos(x_0,z)` and `gain over START` logged every eval.
 
-**Audit.** Within delay-bin × margin-tercile cells, `dF_b` (fidelity-by-surprise slope) and `dC_b` (content-by-surprise slope); `S_b = dF_b − dC_b`. Goal: `dF_b > 0` **and** `dC_b ≈ 0`. `S_b > 0` driven by `dC_b < 0` is a failure.
+**Audit.** Within delay-bin × margin-tercile cells, `dF_b` (fidelity-by-surprise slope) and `dC_b` (content-by-surprise slope); `S_b = dF_b − dC_b`. Goal: `dF_b > 0` **and** `dC_b ≥ 0` (Model B passes with `dC_b ≈ +0.035`: high-surprise items gain content as well as fidelity). `S_b > 0` driven by `dC_b < 0` is a failure.
 
 **Gates.** RANK (`cbar_ema`, `rank1_ema`) at 2nd post-warm eval and FINAL; CONTENT CI lower > 0; absent `cos(u,q) ≥ 0.95`.
 
@@ -367,7 +371,7 @@ $$\text{GENERIC} = \cos_{\text{mem}}-\cos_{\text{abl}},\quad \text{CONTENT} = \c
 
 **C1. Related memories near each other, but distinctly.** Achieved via anchor allocation (locality in the assignment map). Merging-by-fading was replaced by eviction.
 **C2. Content measured against headroom, not loss.** Extended: at ceiling, contrasts compress because the reader improves on *wrong* states too. Report absolute gain and gain-over-start alongside.
-**C3. Importance-shaped persistence.** Achieved under T>K, replicated 4 seeds, with an LRU control reversing the effect.
+**C3. Importance-shaped persistence.** Achieved under T>K and replicated over 4 seeds. The LRU control of §8.5 is a single trained pair (paired CI is over eval books, not seeds) until the eval-time `--evict_policy lru` arm is banded over the 4 Model B checkpoints.
 
 ---
 
@@ -457,7 +461,7 @@ With budget exactly neutral the profile **flattened** (q1 0.921 → q5 0.918). A
 | retention rule | CONTENT σ0 | dF_b | dC_b |
 |---|---|---|---|
 | strength (surprise×recency) | 0.0898 | **+0.1714** | +0.0248 |
-| strength, seed 0 | 0.0784 | +0.1064 | +0.0178 |
+| strength init only (decay_s 0) | 0.0784 | +0.1064 | +0.0178 |
 | **LRU (recency only)** | 0.0838 | **−0.0235** | −0.0061 |
 | K=40 (no pressure) | 0.1813 | +0.0028 | −0.0207 |
 
@@ -485,7 +489,7 @@ ratio > 1 in 4/4; absent σ0 ≥ 0.95 in 4/4; audit pass signature (dF_b>0 **and
 | 2 | 0.128 | 0.123 | 0.087 | 0.067 | **0.047** |
 | 3 | 0.124 | 0.116 | 0.084 | 0.065 | **0.044** |
 
-q5/q1 = **0.35 ± 0.02**, invariant to teacher choice.
+q5/q1 = **0.35** (SD 0.013, n=4; 95% t-interval ±0.021), invariant to teacher choice.
 
 **τ-aligned oracle scoring (F45 + `--tau_r 120`), 3 seeds:**
 
