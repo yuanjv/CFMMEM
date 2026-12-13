@@ -1,6 +1,6 @@
 # CFMMEM — Spec & Research Log
 
-**Version v1.1.0 · closing release · 2026-12-10**
+**Version v1.1.0 · closing release · 2026-12-13**
 
 **Status: closed research line, superseded by the successor, retained as the engineered floor and evaluation apparatus (v1.1.0, feature-frozen; repro fixes only). Banded headline numbers, open-problem dispositions and the closing paragraph are in §13; where §0.3/§9/§10 disagree with §13, §13 governs.**
 
@@ -47,10 +47,10 @@ All numbers below are on the **fixed evaluation set** (F43): 410 probes for T=20
 
 | configuration | steps | mem σ0 | mem sampled | gain | CONTENT σ0 | ratio | absent σ0 | n |
 |---|---|---|---|---|---|---|---|---|
-| floor θ1.0, tilted t | 12k | 0.963 | 0.886 | +0.091 | 0.186 ± 0.010 | 1.08 | 0.917 | **4** |
-| floor θ1.0, **uniform t** | 12k | 0.974 | 0.939 | +0.144 | 0.2075 | 1.13 | 0.880 | 1 |
-| + banded correntropy | 12k+1.25k | 0.980 | 0.954 | +0.159 | 0.2110 | 1.15 | 0.875 | 1 |
-| **graded θ̄0.85 + flat correntropy** | 36k+3k | **0.980** | **0.966** | **+0.171** | 0.1989 | 1.07 | **0.946** | 1 |
+| floor θ1.0, tilted t (pre-`p_uniform` flag) | 12k | 0.963 | 0.877 | +0.082 | 0.186 (SD 0.010) | 1.08 | 0.917 | **4** |
+| floor θ1.0, **uniform t** | 12k | 0.968 | 0.922 | +0.128 | 0.191 (SD 0.013) | 1.06 | 0.914 | **4** |
+| **+ banded correntropy (recommended)** | 12k+1.5k | **0.975** | **0.943** | **+0.148** (SD 0.007) | **0.198** (SD 0.009) | 1.09 | 0.907 | **4** |
+| graded θ̄0.85 + flat correntropy (**single-seed best, not banded**) | 36k+3k | 0.980 | 0.966 | +0.171 | 0.1989 | 1.07 | 0.946 | 1 |
 
 Teacher (perfect slots) σ0 = 0.985 → Model A is **0.005 from the ceiling**. Gain over the *actual noised read start* is **+0.399**.
 
@@ -60,14 +60,14 @@ Teacher (perfect slots) σ0 = 0.985 → Model A is **0.005 from the ceiling**. G
 |---|---|---|---|---|---|---|---|---|
 | floor θ1.0, novelty, τ₀120 | 12k | 0.871 | +0.028 | 0.0731 ± 0.0002 | 0.86 | 0.982 | +0.090 | **4** |
 | **+ flat correntropy** | 12k+3k | **0.916** | **+0.100 ± 0.002** | **0.1237 ± 0.001** | **1.04** | **0.956** | **+0.120** | **4** |
-| same, τ-aligned oracle scoring | eval-only | — | — | 0.1239 | **0.988** (SD 0.016; t95 [0.949, 1.027]) | — | — | 3 |
+| same, τ-aligned oracle scoring | eval-only | 0.916 | +0.101 | 0.1236 | **0.990** (SD 0.014; t95 [0.968, 1.012]) | 0.957 | +0.119 | **4** |
 
-Against the τ-aligned offline importance oracle (which sees the whole episode and ranks by the scoring formula `w`), CONTENT/HEADROOM is **0.988** (n=3, SD 0.016, 95% t-interval [0.949, 1.027] — it includes 1.0). The ratio is a CONTENT/HEADROOM quotient, not a bounded fraction of an optimum (it exceeds 1 in the T≤K runs).
+Against the τ-aligned offline importance oracle (which sees the whole episode and ranks by the scoring formula `w`), CONTENT/HEADROOM is **0.990** (n=4, SD 0.014, 95% t-interval [0.968, 1.012] — it includes 1.0). The ratio is a CONTENT/HEADROOM quotient, not a bounded fraction of an optimum (it exceeds 1 in the T≤K runs). Rows above use the default teacher; the oracle-scored row uses `--tau_r 120 --teacher_sel importance`, so dF_b differs in the third decimal (+0.119 vs +0.120).
 
 Three facts summarize the release:
 
 1. A **zero-parameter writer beats every learned writer** at equal budget, with ~10× lower seed variance (CONTENT SD 0.003 vs 0.036, no collapses).
-2. The single largest reader win was **decoupling importance from the timestep distribution**: gain +0.091 → +0.144 at 12k, beating a 24k run with the old schedule.
+2. The largest reader-side win was **decoupling importance from the timestep distribution**: sampled-read gain +0.082 → +0.128 at 12k (n=4 vs 4, Welch 95% CI of the difference [+0.028, +0.063], p = 0.001). CONTENT σ0 does not change (+0.004, CI [−0.016, +0.024]) and absent-sampled falls (−0.025).
 3. The importance profile is a **capacity** phenomenon. Graded write fidelity is erased by a strong reader; eviction is not.
 
 ---
@@ -558,6 +558,8 @@ gain **+0.100 ± 0.002**, CONTENT σ0 0.1237 ± 0.001, absent σ0 ≥0.95 (4/4),
 
 ## 10. Open problems (ranked; each falsifiable)
 
+> **As of v1.1.0 this is the v1.0.0 record. Final dispositions of A–G are in §13.3.**
+
 **A. Sampled absent gate.** σ0 passes (0.954–0.982); sampled sits 0.938–0.944 vs 0.95, consistently ~0.011 short across 4 seeds. Read-σ is self-injected, so report at σ0 and disclose sampled. Test: `--sigma 0.02` eval-only on Model B. Prediction: sampled absent ≥0.95, CONTENT unchanged.
 
 **B. The q4 variance bump.** raw std q4 0.086–0.098 vs q3 0.053–0.065 in 3/3 (~4 SE). Hypothesis: multiplicative `w = (ε+s)(ε+ρ)` squeezes moderate-surprise/moderate-recency items hardest. Test: additive `w = ε + α·s̃ + β·ρ̃`. Prediction: bump disappears; if it survives, it is eviction-threshold bimodality.
@@ -575,6 +577,11 @@ gain **+0.100 ± 0.002**, CONTENT σ0 0.1237 ± 0.001, absent σ0 ≥0.95 (4/4),
 ---
 
 ## 11. Reproducibility
+
+> **Note (v1.1.0).** The banded Model A numbers in §13.1 come from the shipped checkpoints `ck_p30_pu10` (seed 0) and `ck_p32_base_s{1,2,3}` (uniform t, 12k, θ 1.0, *reader* surprise), not from the novelty-surprise command in "Model A, banded" below. Stage 2 and scoring, per seed `s` with `BASE` the matching checkpoint:
+> `python adv.py --load BASE.pt --steps 1500 --lam_adv 0 --lam_cor 0.5 --T 20 --K 32 --theta_write 1.0 --seed $s --eval_every 250 --sel_seed 998 --save ck_A_post_s$s.pt`, then
+> `python cfmmem.py --cache gut_minilm.pt --load ck_A_post_s$s.pt --steps 0 --alloc anchor --writer heur --theta_write 1.0 --seed $s --fixed_eval`.
+> The tilted-t band uses `ck_p27_heur_th10_long{,_s1,_s2,_s3}`, trained before the `--p_uniform` flag existed; it is not re-runnable bit-exactly with v1.1.0 defaults, so the checkpoints are shipped. `paired.py` was patched in v1.1.0 (compile-checked only); use `bridge_analyze.py` for paired contrasts.
 
 ```bash
 # regression: default-off must reproduce v0.2.1 bitwise
@@ -622,6 +629,11 @@ python summarize.py A_*.log B_*.log
 | `--teacher_sel` | `recent` | **`importance`** = offline oracle at T>K |
 | `adv.py --lam_adv` | 0.0 | **keep 0** |
 | `adv.py --lam_cor / --cor_flat` | 0.5 / off | correntropy; **use `--cor_flat`** |
+| `--evict_policy` (v1.1.0) | `strength` | eval-time eviction policy: `lru` (oldest write), `reset` (strength victim, row returned to its anchor), `merge` (reset + victim slerped into its most-similar survivor, φ = s_v/(s_v+s_h)). Default is bit-identical to v1.0.0 |
+| `--dump_probes PATH` (v1.1.0) | off | write per-probe vectors/flags of the final eval to `.npz` (input of `bridge_analyze.py`, `arc_diag.py`, `b_diag.py`) |
+| `adv.py --sel_seed` (v1.1.0) | 999 | seed of the save-best probes; 999 = the report probes (v1.0.0 behaviour), use 998 for a separate selection set |
+| `adv.py --evict_aware` (v1.1.0) | off | evicted probes target the cue and count as absent (as stage 1 does). **Untested ablation**: v1.0.0 post-training trains evicted probes toward the true item |
+| `adv.py --evict_policy` (v1.1.0) | `strength` | policy used for T>K states while adapting the reader. **Compile-checked only, never run** |
 
 ---
 
@@ -654,11 +666,9 @@ Conventions: `SD` = sample SD over seeds (ddof=1); `t95` = 95% t-interval over n
 cluster bootstrap of the seed-averaged per-probe difference. All seeds read the same 30 eval books (fixed `Random(999)`
 stream), so a seed-only interval is conditional on those books; a contrast PASSES only if both intervals exclude 0.
 
-### 0. Status line (README line 5) and version line
+### 13.1 Banded headline configurations (supersede the n=1 rows of §0.3 and the Model A block of §9)
 
-> **Status: closed research line, superseded by the successor, retained as the engineered floor and evaluation apparatus (v1.1.0, feature-frozen; repro fixes only).**
-
-### 1. §0.3 / §9 — banded headline configurations (replace the Model A rows and the §9 Model A block)
+**Pre-registration.** The predictions R1–R7 are in `CLOSING.md` exactly as committed in `e793fae`, before any run reported here; its date field was left as a placeholder, so the commit timestamp is the record. R1 was missed.
 
 **Model A, recommended default** — floor, uniform t, 12k, reader surprise, + banded correntropy 1500 steps (`adv.py --lam_adv 0 --lam_cor 0.5 --steps 1500 --sel_seed 998`), **n=4 seeds**:
 
@@ -684,9 +694,11 @@ Ledger corrections: v1.0.0 §9 quoted the tilted n=4 means (CONTENT 0.186 ± 0.0
 | **post** | **0.9155** (SD 0.0013) | **+0.1008** (SD 0.0017) | **0.1236** (SD 0.0012) | **0.990** (SD 0.0136; t95 [0.968, 1.012]) | 0.9565 (SD 0.0019) | **+0.1189 / +0.0352** |
 
 (Under default teacher scoring v1.0.0 reported dF_b +0.120; the oracle-scored value is +0.119. The two scorings are different teachers; quote the one you used.)
+**Selection disclosure.** Model B post-training (v1.0.0 `adv.py`) saved its best checkpoint on the report probes (seed 999); in all four seeds the best step was the final step (3000), so this had no effect. Model A post-training used `--sel_seed 998`. The old seed-0 post-trained point (`ck_p32_coor`: 4000 steps, best at 3750 of a worse final step) was re-run for this band.
+
 CONTENT/HEADROOM against the τ-aligned importance oracle is 0.990 at n=4 and its interval includes 1.0; it is a ratio, not a bounded fraction.
 
-### 2. New §8.7 — closing measurements: eviction policy arms on the four Model B checkpoints (eval-only)
+### 13.2 Closing measurements: eviction policy arms on the four Model B checkpoints (eval-only)
 
 Arms, same probes and read noise: `strength` (v1.0.0, overwrite in place), `reset` (same victim, row returned to its anchor), `merge` (reset + victim slerped into its most-similar survivor, φ = s_v/(s_v+s_h)), `lru` (pure recency). Dumps, taxonomy and contrasts: `bridge_{post,base}.md`, `arc_{post,base}.md`.
 
@@ -703,11 +715,11 @@ Arms, same probes and read noise: `strength` (v1.0.0, overwrite in place), `rese
 | **R6** `merge` − `reset`: own cos of merge-host items | **−0.0748** (base −0.0371) | t95 [−0.084, −0.065]; book-CI [−0.087, −0.068] — passes |
 | ghost (R7): evicted `f_own`, `reset` − `strength` | −0.021 (base −0.015) | t95 [−0.028, −0.015]: overwrite leaves a small trace of the evicted item |
 
-Reading. (i) Importance-shaped persistence is a capacity effect: swapping only the eviction policy at eval time, with the reader fixed, moves dF_b from +0.119 to −0.006, and the effect is already present in the stage-1 reader (+0.095). (ii) **Merge-on-evict does not produce gist.** The raw gist gain is almost entirely own-item recovery: merge raises evicted-item `f_own` from a median 0.11 to 0.30 (resident median 0.61), and the cue-and-item-corrected gist `g` is ≤ 0.02. The registered prediction "own-item fidelity falls, gist survives" is falsified; the evicted item is *partly kept*, and the cost lands on the host rows (own cos −0.075). In aggregate merge ties `reset` on dF_b and CONTENT and is worse on dC_b; the reader needed **no adaptation** to read merged rows (aggregate within 0.001–0.002 of reset), so the planned 1–3k adaptation run was not needed. (iii) The shipped overwrite is not the tightest zero-parameter policy: `reset` beats it on every aggregate. v1.1.0 keeps overwrite as the default (feature freeze, bit-identical regression); the successor should be compared against `reset` as well. (iv) Post-training raised evicted-item `f_own` under `strength` from 0.08 (base) to 0.13 (post) and the merge effect on it from +0.09 to +0.19. v1.0.0 `adv.py` trains evicted probes toward the *true* item (stage 1 trains them toward the cue), so part of this is trained in; the `--evict_aware` ablation exists in `adv.py` and was **not run**.
+Reading. (i) Importance-shaped persistence is a capacity effect: swapping only the eviction policy at eval time, with the reader fixed (it was trained under strength-policy states, so the swap also shifts the state distribution; the retrained LRU pair of §8.5, n=1, has the same sign), moves dF_b from +0.119 to −0.006, and the effect is already present in the stage-1 reader (+0.095). (ii) **Merge-on-evict does not produce gist.** The raw gist gain is almost entirely own-item recovery: merge raises evicted-item `f_own` from a median 0.11 to 0.30 (resident median 0.61), and the cue-and-item-corrected gist `g` is ≤ 0.02. The registered prediction "own-item fidelity falls, gist survives" is falsified; the evicted item is *partly kept*, and the cost lands on the host rows (own cos −0.075). In aggregate merge ties `reset` on dF_b and CONTENT and is worse on dC_b; the reader needed **no adaptation** to read merged rows (aggregate within 0.001–0.002 of reset), so the planned 1–3k adaptation run was not needed. (iii) The shipped overwrite is not the tightest zero-parameter policy: `reset` beats it on every aggregate. v1.1.0 keeps overwrite as the default (feature freeze, bit-identical regression); the successor should be compared against `reset` as well. (iv) Post-training raised evicted-item `f_own` under `strength` from 0.08 (base) to 0.13 (post) and the merge effect on it from +0.09 to +0.19. v1.0.0 `adv.py` trains evicted probes toward the *true* item (stage 1 trains them toward the cue), so part of this is trained in; the `--evict_aware` ablation exists in `adv.py` and was **not run**.
 
 **Gate A (σ curve, Model B post, n=4).** Sampled absent cos(u,q) ≥ 0.951 at σ ≤ 0.03 in 4/4 seeds (0.954–0.958 at σ ≤ 0.02) and 0.937–0.940 at the training σ = 0.05; σ0 passes 4/4 (0.954–0.958). Monotone in σ for every seed. The "gate" failure is a read-noise level, not missing capacity. Registered R4 passes; it is close to a restatement of the σ0 result and is reported as such.
 
-### 3. §10 replacement — dispositions
+### 13.3 Dispositions of the open problems (§10)
 
 | | disposition |
 |---|---|
@@ -715,14 +727,14 @@ Reading. (i) Importance-shaped persistence is a capacity effect: swapping only t
 | B. q4 variance bump | **Eviction-threshold bimodality rejected; multiplicative-`w` stays open; not pursued.** Evicted probes sit almost entirely in the lowest importance quintiles (mean n per quintile 57/20/1/0/0), so q4 contains none; the q4-q3 std bump is present among resident-only probes in 4/4 seeds (sampled +0.020..+0.042; sigma0 +0.035..+0.050). Not called a feature. |
 | C. band the 36k graded config | **Closed by demotion**: +0.171 is a single-seed best; the banded cheap pipeline (+0.148, n=4) is the official Model A result. |
 | D. gist / intrusion taxonomy | **Resolved for the heuristic floor.** Evicted items are mostly cue-echo (post `f_own` median 0.13 vs resident 0.61); gist beyond cue and own item is ≤ 0.02 cosine. The 5-class taxonomy's cue-echo/exact boundary is unreliable because the cue and item are only cos 0.795 apart; use `f_own` and `g`. |
-| E. merge-on-evict | **Resolved** (§8.7): partial own-item preservation at host cost; ties `reset` in aggregate; no adaptation needed. |
+| E. merge-on-evict | **Resolved** (§13.2): partial own-item preservation at host cost; ties `reset` in aggregate; no adaptation needed. |
 | F. T = 80 | **Not run; deferred to the successor.** |
 | G. | untouched. |
 
-### 4. Closing paragraph (README §13)
+### 13.4 Closing paragraph
 
 CFMMEM is a closed research line, superseded by the successor and retained as the engineered floor and evaluation apparatus (v1.1.0; feature-frozen; the default-off bridge keeps v1.0.0 bit-identical, regression-tested on the smoke run and on the T>K eviction path).
 **Established, with n=4 seeds unless noted.** A zero-parameter geometric writer beats learned writers at θ1.5 (CONTENT 0.179 vs 0.111, Welch 95% CI of the difference [+0.011, +0.125], pre-F43 probe sets) with roughly 10× lower seed variance. Drawing the flow timestep uniformly rather than importance-tilted raises sampled-read gain by +0.045 (Welch [+0.028, +0.063], p = 0.001) without changing CONTENT. The recommended Model A (uniform t, 12k + 1500-step banded correntropy) reaches gain +0.148 (SD 0.007), CONTENT 0.198 (SD 0.009). Importance-shaped persistence is a capacity effect and causal against recency: with the reader fixed, swapping the eviction policy to pure LRU takes dF_b from +0.119 to −0.006 (difference +0.125, t95 [+0.112, +0.138]), already at the stage-1 reader (+0.095); the CONTENT edge over LRU is small (+0.006, book-CI [+0.0001, +0.0121]). CONTENT/HEADROOM against the τ-aligned importance oracle is 0.990 (SD 0.014, t95 [0.968, 1.012]).
 **Falsified or retracted.** Everything in §8.6, plus: the +0.171 single-seed headline (demoted); "uniform t raises CONTENT" (it does not); the pre-registered post-training magnitudes R1 (missed); the registered merge prediction "own-item fidelity falls, gist survives" (the evicted item is partly kept and gist beyond it is ≤ 0.02 cosine); and the expectation that overwrite is the cleanest policy (`reset` beats it on every aggregate). The v1.0.0 ledger inconsistencies (Model A band label, seed-0/n=4 mixing, the mislabelled "strength, seed 0" row, ±-conventions) are corrected in this release.
-**Measured for the successor** (the floor's numbers on the new metrics): the policy-arm table in §8.7 (dF_b, dC_b, CONTENT, own and gist coordinates for resident, evicted and merge-host probes, base and post stages) in `bridge_*.md`/`arc_*.md`.
+**Measured for the successor** (the floor's numbers on the new metrics): the policy-arm table in §13.2 (dF_b, dC_b, CONTENT, own and gist coordinates for resident, evicted and merge-host probes, base and post stages) in `bridge_*.md`/`arc_*.md`.
 **Deliberately handed off:** merge dynamics (φ, host choice, strength inheritance), a learned eviction/merge policy, gist targets for the reader (v1.0.0 post-training targets evicted items as resident; the `--evict_aware` ablation is untested), dynamic occupancy (under eviction anchor allocation has one free slot, so its locality mechanism is inactive), graded rather than binary persistence, and a cue-normalised retrieval metric (`f_own`, whose empirical ceiling is ≈ 0.6) in place of raw cosine. This list is the successor's opening spec.

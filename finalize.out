@@ -8,3 +8,48 @@ T=40  probes(margin>=0.1)=397  absent=100  ROBUST probe-set sha256 3662c7fc07b83
       per-key exact  : Z=768648d4f9c9 Zc=58b4cf7a1fed q=168790c51f55 z=08245bfd6710 margin=44afec089b82 absent=1df34e508bf9 t_idx=1fcb050dd004 delay=706f4a7ad333 home=0f89995a05a4
       per-key robust : Z=ce6da12b2a94 Zc=12d99342c6c0 q=9d30cc686319 z=c599e3b130ca margin=4e689806f418 absent=07143a911589 t_idx=1fcb050dd004 delay=706f4a7ad333 home=0f89995a05a4
 Deleted tag 'v1.1.0' (was 2c02963)
+--- files changed vs e793fae:
+M  .gitignore
+A  CLOSING_FINAL.md
+M  README.md
+A  arc_base.md
+A  arc_diag.py
+A  arc_post.md
+A  b_diag.py
+A  b_post.md
+M  bridge_analyze.py
+A  bridge_base.json
+A  bridge_base.md
+A  bridge_post.json
+A  bridge_post.md
+A  digest.txt
+AM finalize.out
+A  finalize.sh
+M  package_release.sh
+M  probe_hash.py
+A  probe_hash.txt
+A  run_bridge.out
+A  run_bridge.sh
+--- .git size after gc:
+54M	.git
+assets in release_v1.1.0/ ; attach to the GitHub release for v1.1.0 (Zenodo-link the repo for a DOI)
+--- commit in release vs HEAD:
+ea293a89575cf2a78412eeb756b02a8626898f70
+ea293a89575cf2a78412eeb756b02a8626898f70
+--- probe hash in release:
+python 3.10.21 torch 2.14.0+cu130
+cache sha256 821cf154037cb2a133ce631fe7b4f211e00db6864795078aa9e638da8e5b9af0
+T=20  probes(margin>=0.1)=410  absent=89  ROBUST probe-set sha256 c67afcc035e02cafe9228b8d49d2a29c3d790543d9cf21adc14139aa27fe34e6
+      per-key exact  : Z=5bfac1173769 Zc=a6d57882b04a q=d4dbed550d13 z=7905703161b1 margin=eb201870d976 absent=5a99b8290317 t_idx=aa3ba80e411e delay=8e18446e7751 home=8a2cfb757109
+      per-key robust : Z=b5a0fe653465 Zc=f505ff633e7e q=d1820b944792 z=f4a63f4958e7 margin=9fc3957dbcb8 absent=c366ffb1ce3a t_idx=aa3ba80e411e delay=8e18446e7751 home=8a2cfb757109
+T=40  probes(margin>=0.1)=397  absent=100  ROBUST probe-set sha256 3662c7fc07b839aa5f495f7772ddce313ece93377b52331de8c05de08243287d
+      per-key exact  : Z=768648d4f9c9 Zc=58b4cf7a1fed q=168790c51f55 z=08245bfd6710 margin=44afec089b82 absent=1df34e508bf9 t_idx=1fcb050dd004 delay=706f4a7ad333 home=0f89995a05a4
+      per-key robust : Z=ce6da12b2a94 Zc=12d99342c6c0 q=9d30cc686319 z=c599e3b130ca margin=4e689806f418 absent=07143a911589 t_idx=1fcb050dd004 delay=706f4a7ad333 home=0f89995a05a4
+--- checksum failures (must be 0):
+0
+v1.0.0
+v1.1.0
+ea293a8 v1.1.0 closing release: default-off bridge (evict_policy, dump_probes), analysis tools, banded headlines, closing record (section 13), robust probe hash
+e793fae closing: default-off bridge (evict_policy, dump_probes), analysis tools, README fixes
+1cf92e3 update
+51e0c01 update
