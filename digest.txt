@@ -1,0 +1,145 @@
+== Model B bands (strength arm == the v1.0.0 scoring config, oracle flags, n=4)
+| group | n | mem s0 | mem sampled | gain | CONTENT s0 | ratio C/HEAD | absent s0 | absent sampled | identity |
+|---|---|---|---|---|---|---|---|---|---|
+| B_post | 4 | 0.9155 (SD 0.0013; t95 ±0.0021) | 0.8972 (SD 0.0015; t95 ±0.0024) | 0.1008 (SD 0.0017; t95 ±0.0027) | 0.1236 (SD 0.0012; t95 ±0.0018) | 0.9900 (SD 0.0136; t95 ±0.0216) | 0.9565 (SD 0.0019; t95 ±0.0030) | 0.9400 (SD 0.0024; t95 ±0.0039) | 0.7970 (SD 0.0000; t95 ±0.0000) |
+| B_base | 4 | 0.8698 (SD 0.0019; t95 ±0.0030) | 0.8230 (SD 0.0027; t95 ±0.0043) | 0.0260 (SD 0.0027; t95 ±0.0043) | 0.0723 (SD 0.0016; t95 ±0.0025) | 0.8190 (SD 0.0121; t95 ±0.0193) | 0.9820 (SD 0.0008; t95 ±0.0013) | 0.9298 (SD 0.0015; t95 ±0.0024) | 0.7970 (SD 0.0000; t95 ±0.0000) |
+
+== per-seed headline lines, post stage, all arms
+-- logs/dump_post_lru_s0.log
+  W (written)                   0.889    0.908   0.092    0.080    0.140
+    mem - other ep (CONTENT)   sampled +0.1174 [+0.1114,+0.1230]   sigma=0 +0.1169 [+0.1097,+0.1241]
+    teacher - W_init (HEADROOM) sigma=0 +0.1232 [+0.1143,+0.1315]
+  absent probes: cos(u,q) sample 0.942 | sigma=0 0.957   gate (>= 0.95): not yet
+  audit (delay bin 3 x margin tercile; 33 cells, n=350): dF_b = -0.0134  dC_b = -0.0107  S_b = -0.0028
+    goal needs dF_b > 0 AND dC_b ~ 0; S_b > 0 driven by dC_b < 0 is a FAILURE. Compare full / unif / scram / cue-only.
+-- logs/dump_post_lru_s1.log
+  W (written)                   0.892    0.910   0.095    0.080    0.138
+    mem - other ep (CONTENT)   sampled +0.1205 [+0.1153,+0.1252]   sigma=0 +0.1194 [+0.1130,+0.1251]
+    teacher - W_init (HEADROOM) sigma=0 +0.1248 [+0.1156,+0.1331]
+  absent probes: cos(u,q) sample 0.936 | sigma=0 0.950   gate (>= 0.95): not yet
+  audit (delay bin 3 x margin tercile; 33 cells, n=350): dF_b = -0.0128  dC_b = -0.0060  S_b = -0.0067
+    goal needs dF_b > 0 AND dC_b ~ 0; S_b > 0 driven by dC_b < 0 is a FAILURE. Compare full / unif / scram / cue-only.
+-- logs/dump_post_lru_s2.log
+  W (written)                   0.889    0.907   0.092    0.083    0.132
+    mem - other ep (CONTENT)   sampled +0.1191 [+0.1123,+0.1252]   sigma=0 +0.1175 [+0.1091,+0.1249]
+    teacher - W_init (HEADROOM) sigma=0 +0.1252 [+0.1159,+0.1343]
+  absent probes: cos(u,q) sample 0.938 | sigma=0 0.956   gate (>= 0.95): not yet
+  audit (delay bin 3 x margin tercile; 33 cells, n=350): dF_b = -0.0010  dC_b = -0.0106  S_b = 0.0096
+    goal needs dF_b > 0 AND dC_b ~ 0; S_b > 0 driven by dC_b < 0 is a FAILURE. Compare full / unif / scram / cue-only.
+-- logs/dump_post_lru_s3.log
+  W (written)                   0.889    0.908   0.092    0.081    0.140
+    mem - other ep (CONTENT)   sampled +0.1184 [+0.1122,+0.1241]   sigma=0 +0.1170 [+0.1094,+0.1234]
+    teacher - W_init (HEADROOM) sigma=0 +0.1264 [+0.1180,+0.1346]
+  absent probes: cos(u,q) sample 0.943 | sigma=0 0.962   gate (>= 0.95): not yet
+  audit (delay bin 3 x margin tercile; 33 cells, n=350): dF_b = 0.0041  dC_b = -0.0121  S_b = 0.0161
+    goal needs dF_b > 0 AND dC_b ~ 0; S_b > 0 driven by dC_b < 0 is a FAILURE. Compare full / unif / scram / cue-only.
+-- logs/dump_post_merge_s0.log
+  W (written)                   0.898    0.917   0.101    0.069    0.130
+    mem - other ep (CONTENT)   sampled +0.1242 [+0.1178,+0.1309]   sigma=0 +0.1238 [+0.1159,+0.1319]
+    teacher - W_init (HEADROOM) sigma=0 +0.1232 [+0.1143,+0.1315]
+  absent probes: cos(u,q) sample 0.939 | sigma=0 0.954   gate (>= 0.95): not yet
+  audit (delay bin 3 x margin tercile; 33 cells, n=350): dF_b = 0.1488  dC_b = 0.0301  S_b = 0.1188
+    goal needs dF_b > 0 AND dC_b ~ 0; S_b > 0 driven by dC_b < 0 is a FAILURE. Compare full / unif / scram / cue-only.
+-- logs/dump_post_merge_s1.log
+  W (written)                   0.900    0.919   0.104    0.069    0.128
+    mem - other ep (CONTENT)   sampled +0.1278 [+0.1204,+0.1353]   sigma=0 +0.1264 [+0.1176,+0.1352]
+    teacher - W_init (HEADROOM) sigma=0 +0.1248 [+0.1156,+0.1331]
+  absent probes: cos(u,q) sample 0.935 | sigma=0 0.950   gate (>= 0.95): not yet
+  audit (delay bin 3 x margin tercile; 33 cells, n=350): dF_b = 0.1472  dC_b = 0.0311  S_b = 0.1161
+    goal needs dF_b > 0 AND dC_b ~ 0; S_b > 0 driven by dC_b < 0 is a FAILURE. Compare full / unif / scram / cue-only.
+-- logs/dump_post_merge_s2.log
+  W (written)                   0.900    0.918   0.103    0.068    0.115
+    mem - other ep (CONTENT)   sampled +0.1282 [+0.1214,+0.1347]   sigma=0 +0.1265 [+0.1179,+0.1345]
+    teacher - W_init (HEADROOM) sigma=0 +0.1252 [+0.1159,+0.1343]
+  absent probes: cos(u,q) sample 0.939 | sigma=0 0.957   gate (>= 0.95): not yet
+  audit (delay bin 3 x margin tercile; 33 cells, n=350): dF_b = 0.1528  dC_b = 0.0292  S_b = 0.1235
+    goal needs dF_b > 0 AND dC_b ~ 0; S_b > 0 driven by dC_b < 0 is a FAILURE. Compare full / unif / scram / cue-only.
+-- logs/dump_post_merge_s3.log
+  W (written)                   0.897    0.916   0.100    0.071    0.137
+    mem - other ep (CONTENT)   sampled +0.1250 [+0.1197,+0.1296]   sigma=0 +0.1227 [+0.1162,+0.1284]
+    teacher - W_init (HEADROOM) sigma=0 +0.1264 [+0.1180,+0.1346]
+  absent probes: cos(u,q) sample 0.940 | sigma=0 0.958   gate (>= 0.95): not yet
+  audit (delay bin 3 x margin tercile; 33 cells, n=350): dF_b = 0.1451  dC_b = 0.0223  S_b = 0.1228
+    goal needs dF_b > 0 AND dC_b ~ 0; S_b > 0 driven by dC_b < 0 is a FAILURE. Compare full / unif / scram / cue-only.
+-- logs/dump_post_reset_s0.log
+  W (written)                   0.899    0.918   0.102    0.069    0.087
+    mem - other ep (CONTENT)   sampled +0.1246 [+0.1188,+0.1306]   sigma=0 +0.1250 [+0.1178,+0.1326]
+    teacher - W_init (HEADROOM) sigma=0 +0.1232 [+0.1143,+0.1315]
+  absent probes: cos(u,q) sample 0.945 | sigma=0 0.961   gate (>= 0.95): not yet
+  audit (delay bin 3 x margin tercile; 33 cells, n=350): dF_b = 0.1466  dC_b = 0.0419  S_b = 0.1046
+    goal needs dF_b > 0 AND dC_b ~ 0; S_b > 0 driven by dC_b < 0 is a FAILURE. Compare full / unif / scram / cue-only.
+-- logs/dump_post_reset_s1.log
+  W (written)                   0.903    0.921   0.106    0.068    0.083
+    mem - other ep (CONTENT)   sampled +0.1295 [+0.1219,+0.1370]   sigma=0 +0.1276 [+0.1190,+0.1359]
+    teacher - W_init (HEADROOM) sigma=0 +0.1248 [+0.1156,+0.1331]
+  absent probes: cos(u,q) sample 0.944 | sigma=0 0.960   gate (>= 0.95): not yet
+  audit (delay bin 3 x margin tercile; 33 cells, n=350): dF_b = 0.1482  dC_b = 0.0436  S_b = 0.1046
+    goal needs dF_b > 0 AND dC_b ~ 0; S_b > 0 driven by dC_b < 0 is a FAILURE. Compare full / unif / scram / cue-only.
+-- logs/dump_post_reset_s2.log
+  W (written)                   0.900    0.918   0.104    0.070    0.082
+    mem - other ep (CONTENT)   sampled +0.1281 [+0.1210,+0.1348]   sigma=0 +0.1259 [+0.1172,+0.1339]
+    teacher - W_init (HEADROOM) sigma=0 +0.1252 [+0.1159,+0.1343]
+  absent probes: cos(u,q) sample 0.941 | sigma=0 0.960   gate (>= 0.95): not yet
+  audit (delay bin 3 x margin tercile; 33 cells, n=350): dF_b = 0.1423  dC_b = 0.0398  S_b = 0.1025
+    goal needs dF_b > 0 AND dC_b ~ 0; S_b > 0 driven by dC_b < 0 is a FAILURE. Compare full / unif / scram / cue-only.
+-- logs/dump_post_reset_s3.log
+  W (written)                   0.899    0.918   0.103    0.070    0.091
+    mem - other ep (CONTENT)   sampled +0.1271 [+0.1203,+0.1334]   sigma=0 +0.1253 [+0.1169,+0.1331]
+    teacher - W_init (HEADROOM) sigma=0 +0.1264 [+0.1180,+0.1346]
+  absent probes: cos(u,q) sample 0.942 | sigma=0 0.960   gate (>= 0.95): not yet
+  audit (delay bin 3 x margin tercile; 33 cells, n=350): dF_b = 0.1533  dC_b = 0.0389  S_b = 0.1144
+    goal needs dF_b > 0 AND dC_b ~ 0; S_b > 0 driven by dC_b < 0 is a FAILURE. Compare full / unif / scram / cue-only.
+-- logs/dump_post_strength_s0.log
+  W (written)                   0.896    0.915   0.099    0.071    0.117
+    mem - other ep (CONTENT)   sampled +0.1228 [+0.1176,+0.1282]   sigma=0 +0.1227 [+0.1157,+0.1299]
+    teacher - W_init (HEADROOM) sigma=0 +0.1232 [+0.1143,+0.1315]
+  absent probes: cos(u,q) sample 0.943 | sigma=0 0.958   gate (>= 0.95): not yet
+  audit (delay bin 3 x margin tercile; 33 cells, n=350): dF_b = 0.1159  dC_b = 0.0361  S_b = 0.0798
+    goal needs dF_b > 0 AND dC_b ~ 0; S_b > 0 driven by dC_b < 0 is a FAILURE. Compare full / unif / scram / cue-only.
+-- logs/dump_post_strength_s1.log
+  W (written)                   0.899    0.917   0.103    0.071    0.116
+    mem - other ep (CONTENT)   sampled +0.1269 [+0.1196,+0.1340]   sigma=0 +0.1248 [+0.1168,+0.1326]
+    teacher - W_init (HEADROOM) sigma=0 +0.1248 [+0.1156,+0.1331]
+  absent probes: cos(u,q) sample 0.940 | sigma=0 0.954   gate (>= 0.95): not yet
+  audit (delay bin 3 x margin tercile; 33 cells, n=350): dF_b = 0.1200  dC_b = 0.0379  S_b = 0.0820
+    goal needs dF_b > 0 AND dC_b ~ 0; S_b > 0 driven by dC_b < 0 is a FAILURE. Compare full / unif / scram / cue-only.
+-- logs/dump_post_strength_s2.log
+  W (written)                   0.898    0.916   0.101    0.073    0.110
+    mem - other ep (CONTENT)   sampled +0.1265 [+0.1198,+0.1325]   sigma=0 +0.1245 [+0.1160,+0.1320]
+    teacher - W_init (HEADROOM) sigma=0 +0.1252 [+0.1159,+0.1343]
+  absent probes: cos(u,q) sample 0.937 | sigma=0 0.956   gate (>= 0.95): not yet
+  audit (delay bin 3 x margin tercile; 33 cells, n=350): dF_b = 0.1137  dC_b = 0.0333  S_b = 0.0804
+    goal needs dF_b > 0 AND dC_b ~ 0; S_b > 0 driven by dC_b < 0 is a FAILURE. Compare full / unif / scram / cue-only.
+-- logs/dump_post_strength_s3.log
+  W (written)                   0.896    0.914   0.100    0.072    0.120
+    mem - other ep (CONTENT)   sampled +0.1248 [+0.1181,+0.1309]   sigma=0 +0.1226 [+0.1144,+0.1304]
+    teacher - W_init (HEADROOM) sigma=0 +0.1264 [+0.1180,+0.1346]
+  absent probes: cos(u,q) sample 0.940 | sigma=0 0.958   gate (>= 0.95): not yet
+  audit (delay bin 3 x margin tercile; 33 cells, n=350): dF_b = 0.1260  dC_b = 0.0335  S_b = 0.0925
+    goal needs dF_b > 0 AND dC_b ~ 0; S_b > 0 driven by dC_b < 0 is a FAILURE. Compare full / unif / scram / cue-only.
+
+== sigma curve (absent probes line per sigma)
+logs/sig_0.01_s0.log:  absent probes: cos(u,q) sample 0.958 | sigma=0 0.958   gate (>= 0.95): PASS
+logs/sig_0.01_s1.log:  absent probes: cos(u,q) sample 0.954 | sigma=0 0.954   gate (>= 0.95): PASS
+logs/sig_0.01_s2.log:  absent probes: cos(u,q) sample 0.955 | sigma=0 0.956   gate (>= 0.95): PASS
+logs/sig_0.01_s3.log:  absent probes: cos(u,q) sample 0.957 | sigma=0 0.958   gate (>= 0.95): PASS
+logs/sig_0.02_s0.log:  absent probes: cos(u,q) sample 0.957 | sigma=0 0.958   gate (>= 0.95): PASS
+logs/sig_0.02_s1.log:  absent probes: cos(u,q) sample 0.954 | sigma=0 0.954   gate (>= 0.95): PASS
+logs/sig_0.02_s2.log:  absent probes: cos(u,q) sample 0.954 | sigma=0 0.956   gate (>= 0.95): PASS
+logs/sig_0.02_s3.log:  absent probes: cos(u,q) sample 0.956 | sigma=0 0.958   gate (>= 0.95): PASS
+logs/sig_0.03_s0.log:  absent probes: cos(u,q) sample 0.955 | sigma=0 0.958   gate (>= 0.95): PASS
+logs/sig_0.03_s1.log:  absent probes: cos(u,q) sample 0.951 | sigma=0 0.954   gate (>= 0.95): PASS
+logs/sig_0.03_s2.log:  absent probes: cos(u,q) sample 0.951 | sigma=0 0.956   gate (>= 0.95): PASS
+logs/sig_0.03_s3.log:  absent probes: cos(u,q) sample 0.953 | sigma=0 0.958   gate (>= 0.95): PASS
+logs/sig_0.05_s0.log:  absent probes: cos(u,q) sample 0.940 | sigma=0 0.958   gate (>= 0.95): not yet
+logs/sig_0.05_s1.log:  absent probes: cos(u,q) sample 0.939 | sigma=0 0.954   gate (>= 0.95): not yet
+logs/sig_0.05_s2.log:  absent probes: cos(u,q) sample 0.938 | sigma=0 0.956   gate (>= 0.95): not yet
+logs/sig_0.05_s3.log:  absent probes: cos(u,q) sample 0.939 | sigma=0 0.958   gate (>= 0.95): not yet
+logs/sig_0_s0.log:  absent probes: cos(u,q) sample 0.958 | sigma=0 0.958   gate (>= 0.95): PASS
+logs/sig_0_s1.log:  absent probes: cos(u,q) sample 0.954 | sigma=0 0.954   gate (>= 0.95): PASS
+logs/sig_0_s2.log:  absent probes: cos(u,q) sample 0.956 | sigma=0 0.956   gate (>= 0.95): PASS
+logs/sig_0_s3.log:  absent probes: cos(u,q) sample 0.958 | sigma=0 0.958   gate (>= 0.95): PASS
+logs/dump_post_strength_s0.log:  absent probes: cos(u,q) sample 0.943 | sigma=0 0.958   gate (>= 0.95): not yet
+logs/dump_post_strength_s1.log:  absent probes: cos(u,q) sample 0.940 | sigma=0 0.954   gate (>= 0.95): not yet
+logs/dump_post_strength_s2.log:  absent probes: cos(u,q) sample 0.937 | sigma=0 0.956   gate (>= 0.95): not yet
+logs/dump_post_strength_s3.log:  absent probes: cos(u,q) sample 0.940 | sigma=0 0.958   gate (>= 0.95): not yet
