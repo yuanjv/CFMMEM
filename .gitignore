@@ -229,3 +229,6 @@ release_*/
 dumps/
 logs/
 *.npz
+finalize.out
+run_bridge.out
+closing.patch

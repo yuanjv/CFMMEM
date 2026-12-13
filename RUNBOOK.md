@@ -1,5 +1,12 @@
 # CFMMEM closure runbook
 
+> **Record of what was executed for v1.1.0** (commands below are the ones run unless marked otherwise):
+> step 0 (tag, patch, bit-identity regression on the smoke run and the T>K eviction path); 0c-bis symlinks; section 1-fast (Model A uniform vs tilted, eval-only);
+> section 1 (Model A stage 2, four seeds, then scoring); sections 2b, 3 were executed as one script, `run_bridge.sh` (32 dumps, sigma curve, analysis, digest);
+> section 2a (seed-3 oracle scoring) was subsumed by `run_bridge.sh`, whose `strength` arm is the oracle-scored run for all four seeds; sections 4 (T=80) and the adaptation
+> run in section 3 were **not run**. Release assembly: `finalize.sh`, `package_release.sh`. Audit: `audit_repo.py`. Diagnostics: `bridge_analyze.py`, `arc_diag.py`, `b_diag.py`, `band.py`.
+
+
 Everything that needs torch is here, in dependency order. Everything else (`band.py`, `bridge_analyze.py`,
 `summarize.py`) is numpy/stdlib and was tested without torch. **The torch-side patch was compile-checked only —
 the regression in step 0b is what proves it did not change v1.0.0 behaviour. Do not skip it.**
@@ -43,38 +50,65 @@ for f in B_coor_s?.log; do echo $f; grep "saved (best" $f | tail -1; done      #
 ```
 If any is earlier than 3000, v1.0.0 save-best selected on the report probes (seed 999); re-run that post-training with `--sel_seed 998`.
 
+
+**0c-bis. Name mapping (confirmed from your manifest).** The `ck_B_*` names in README §11 are a clean-rerun recipe; your real Model B files are:
+```bash
+ln -s ck_p41_T40_flat.pt     ck_B_base_s0.pt     # NOT ck_p40_T40K32.pt: that one is theta 0.85 graded, a different config
+ln -s ck_p44_T40_base_s1.pt  ck_B_base_s1.pt ; ln -s ck_p44_T40_base_s2.pt ck_B_base_s2.pt ; ln -s ck_p44_T40_base_s3.pt ck_B_base_s3.pt
+ln -s ck_p43_T40_coor.pt     ck_B_s0.pt          # its `load` field is ck_p41_T40_flat.pt
+ln -s ck_p44_T40_coor_s1.pt  ck_B_s1.pt ; ln -s ck_p44_T40_coor_s2.pt ck_B_s2.pt ; ln -s ck_p44_T40_coor_s3.pt ck_B_s3.pt
+```
+(`ck_p44_T40_coor8k.pt` is seed 0 trained 8000 steps, not part of the 4-seed band.)
+
+**0c-ter. Selection-leak check.** adv.py prints a `step ...` line at each eval and `saved (best ...)` right after an improving one:
+```bash
+for f in p43_T40_coor.log p44_T40_coor_s?.log p32_coor.log; do echo "== $f"; grep -n "^step\|saved" $f | tail -4; done
+```
+If the last `saved` line directly follows the last `step` line, best == final and selecting on the report probes cost nothing.
+
 **0d. Pin the probe set.**
 ```bash
 python probe_hash.py --cache gut_minilm.pt | tee probe_hash.txt      # must print probes=410 (T=20) and 397 (T=40)
 ```
 
-## 1. Headline ledger: band Model A  (the only real training compute)
+## 1-fast. Model A uniform-vs-tilted from EXISTING checkpoints (eval-only; do this before any retraining)
 
-Base = the README §11 command (uniform t). Post-training uses the *same* flags as Model B (`--cor_flat`), plus the flags
-the §9 line omitted (`--surprise_src novelty`, `--T 20`, `--theta_write 1.0`). Scoring is a separate `--steps 0` run because
-adv.py does not print a `[final]` block.
+Tilted = `ck_p27_heur_th10_long{,_s1,_s2,_s3}` (pre-`p_uniform` flag); uniform = `ck_p30_pu10` (seed 0) + `ck_p32_base_s{1,2,3}`.
+All 8 are 12k, T=20, anchor+heur, theta 1.0, decay_s 1.0, reader surprise: the only intended difference is `p_uniform`.
 ```bash
-for s in 0 1 2 3; do
-  python cfmmem.py --cache gut_minilm.pt --steps 12000 --lam_v 0 --alloc anchor --writer heur --theta_write 1.0 \
-    --surprise_src novelty --p_uniform 1.0 --seed $s --fixed_eval --save ck_A_s$s.pt --save_all 2>&1 | tee A_s$s.log
-  python adv.py --load ck_A_s$s.pt --steps 3000 --lam_adv 0 --lam_cor 0.5 --cor_flat --T 20 --K 32 --theta_write 1.0 \
-    --surprise_src novelty --seed $s --eval_every 500 --sel_seed 998 --save ck_A_post_s$s.pt 2>&1 | tee A_coor_s$s.log
-  python cfmmem.py --cache gut_minilm.pt --load ck_A_post_s$s.pt --steps 0 --alloc anchor --writer heur --theta_write 1.0 \
-    --surprise_src novelty --p_uniform 1.0 --seed $s --fixed_eval 2>&1 | tee A_post_s$s.log
-done
+i=0; for ck in ck_p27_heur_th10_long ck_p27_heur_th10_long_s1 ck_p27_heur_th10_long_s2 ck_p27_heur_th10_long_s3; do
+  python cfmmem.py --cache gut_minilm.pt --load $ck.pt --steps 0 --alloc anchor --writer heur --theta_write 1.0 \
+    --seed $i --fixed_eval 2>&1 | tee logs/A_tilt_s$i.log; i=$((i+1)); done
+i=0; for ck in ck_p30_pu10 ck_p32_base_s1 ck_p32_base_s2 ck_p32_base_s3; do
+  python cfmmem.py --cache gut_minilm.pt --load $ck.pt --steps 0 --alloc anchor --writer heur --theta_write 1.0 \
+    --seed $i --fixed_eval 2>&1 | tee logs/A_unif_s$i.log; i=$((i+1)); done
+python band.py --group "A_tilted=logs/A_tilt_s?.log" --group "A_uniform=logs/A_unif_s?.log" --compare A_uniform A_tilted
 ```
-You need **four** post-training runs, not three: the existing n=1 post-trained point is 12k + 1.25k *banded* correntropy, a different config.
+If the tilted band reproduces CONTENT 0.186 (SD ~0.010) this also confirms which configuration the README's n=4 row was.
 
-If 0c shows the old n=4 band is tilted (`p_uniform 0.2`), keep it as its own row and give its command explicitly
-(`--p_uniform 0.2`); do not retrofit the label. Then:
+## 1. Headline ledger: band the cheap pipeline (stage 2 on the existing uniform bases)
+
+Bases already exist (reader surprise, uniform t, 12k): `ck_p30_pu10` (seed 0), `ck_p32_base_s{1,2,3}`. Stage 2 = the documented
+floor recipe: banded correntropy, `lam_adv 0`, `lam_cor 0.5`, `h0 0.15` (adv.py default), theta 1.0, reader surprise (adv.py default,
+matches the bases), **1500 steps**. All four seeds are re-run, including seed 0, so every seed uses the same code and the
+same selection probes: the old seed-0 checkpoints are not a clean seed (see below).
 ```bash
-python band.py --group "A_uniform_base=A_s?.log" --group "A_uniform_post=A_post_s?.log" \
-               --group "A_tilted_base=<glob of the tilted logs>" --compare A_uniform_base A_tilted_base
+i=0; for base in ck_p30_pu10 ck_p32_base_s1 ck_p32_base_s2 ck_p32_base_s3; do
+  python adv.py --load $base.pt --steps 1500 --lam_adv 0 --lam_cor 0.5 --T 20 --K 32 --theta_write 1.0 \
+    --seed $i --eval_every 250 --sel_seed 998 --save ck_A_post_s$i.pt 2>&1 | tee logs/A_coor_s$i.log
+  python cfmmem.py --cache gut_minilm.pt --load ck_A_post_s$i.pt --steps 0 --alloc anchor --writer heur --theta_write 1.0 \
+    --seed $i --fixed_eval 2>&1 | tee logs/A_post_s$i.log
+  i=$((i+1)); done
+python band.py --group "A_uniform_base=logs/A_unif_s?.log" --group "A_uniform_post=logs/A_post_s?.log"
 ```
-This comparison is the evidence for the "uniform-t decoupling" claim; with uniform n=1 vs tilted n=4 it is not significant
-(CONTENT 0.2075 vs 0.186 ± 0.010: t = 1.92, df 3, p ≈ 0.15).
+Sanity check: seed 0 should land near the old n=1 point (sampled gain ~ +0.159). Verify the old recipe first:
+`python -c "import json;print(json.load(open('ckpt_manifest.json'))['ck_p33_ctrl.pt']['args'])"` and
+`grep -n "^step\|saved" p33_ctrl.log | tail -4` (best expected at step 1250). If its args differ from the flags above, copy its args.
 
-**Pre-register before running** (see CLOSING.md): sampled gain +0.15…+0.17, CONTENT σ0 ≥ 0.20, absent σ0 ≥ 0.93, 4 seeds.
+Why re-run seed 0: `ck_p32_coor` is 4000 steps with best at step 3750 and a worse final (0.0198 < 0.0227) — selected on the report probes
+(seed 999), and it is not the "1.25k" point the README quotes. Model B post-training is unaffected: best == final (step 3000) in all four seeds.
+
+**Pre-register before running** (CLOSING.md R1): post-trained sampled gain +0.15…+0.17, CONTENT s0 >= 0.20, absent s0 >= 0.93, n=4.
 
 ## 2. Model B completion  (eval-only)
 

@@ -22,7 +22,7 @@ sec = [f for f in text_files if re.search(r"github_pat_\w{20,}|ghp_[A-Za-z0-9]{2
 out("FAIL" if sec else "ok", f"secrets in tracked files: {sec or 'none'}")
 binf = [f for f in tracked if re.search(r"\.(npz|pt|pth|ckpt|tgz|gz|zip|log)$", f)]
 out("FAIL" if binf else "ok", f"tracked binaries/logs: {binf[:5] or 'none'}")
-junk = [f for f in tracked if f in ("finalize.out", "run_bridge.out", "closing.patch") or f.startswith("release_")]
+junk = [f for f in tracked if f in ("finalize.out", "run_bridge.out", "closing.patch") or (f.startswith("release_") and f != "release_notes.md")]
 out("WARN" if junk else "ok", f"scratch files tracked: {junk or 'none'}")
 sizes = sorted(((os.path.getsize(f), f) for f in tracked if os.path.exists(f)), reverse=True)[:3]
 out("ok", "largest tracked files: " + ", ".join(f"{f} {n//1024}KB" for n, f in sizes))
